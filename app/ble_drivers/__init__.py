@@ -6,6 +6,7 @@ from typing import Any
 from app.ble_drivers.banlanx import BanlanxDriver
 from app.ble_drivers.base import EffectPreset, LedBleDriver, normalize_uuid
 from app.ble_drivers.bledom import BLEDOM_EFFECTS, BledomDriver
+from app.ble_drivers.govee_ble import GoveeBleDriver
 from app.ble_drivers.govee_h617a import GoveeH617ADriver
 from app.ble_drivers.magic_home import MagicHomeDriver
 from app.ble_drivers.triones import TrionesDriver
@@ -19,6 +20,8 @@ _DRIVER_INSTANCES: tuple[LedBleDriver, ...] = (
     BanlanxDriver(),
     MagicHomeDriver(),
     TrionesDriver(),
+    # Last: it claims Govee names only, and never the H617A.
+    GoveeBleDriver(),
 )
 
 DRIVERS: tuple[LedBleDriver, ...] = _DRIVER_INSTANCES

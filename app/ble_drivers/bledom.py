@@ -1,9 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
-from app.ble_drivers.base import EffectPreset, LedBleDriver, clamp, normalize_uuid, packet, scale_percent_to_byte
+from app.ble_drivers.base import (
+    EffectPreset,
+    EffectSequence,
+    LedBleDriver,
+    clamp,
+    normalize_uuid,
+    packet,
+    scale_percent_to_byte,
+)
 
 TARGET_SERVICE_UUID = "92053be9-a2b2-d3c5-eab1-15e3cea66b2c"
 
@@ -70,6 +79,116 @@ BLEDOM_EFFECT_CODES = frozenset(effect.code for effect in BLEDOM_EFFECTS if effe
 def build_effect_command(code: int) -> bytes:
     return packet(0x7E, 0x00, 0x03, int(code), 0x03, 0x00, 0x00, 0x00, 0xEF)
 
+# -- Models that take other bytes ------------------------------------------
+#
+# ELK-BLEDOM is a family of clones, and several of them want the same commands
+# with other bytes in them. These are the models whose bytes are known to differ,
+# from the elkbledom Home Assistant integration (MIT; see THIRD_PARTY_NOTICES).
+# None of them has been run by LumaBLE: a strip that matches one is marked
+# experimental. Every other name, ELK-BLEDOM itself included, keeps the bytes
+# below that have always worked, with the variant learnt per strip.
+#
+# A template holds bytes and the letters r, g, b (colour), i (brightness, 0-100)
+# and v (effect code or speed, 0-100).
+_FFE1_WRITE_UUID = "0000ffe1-0000-1000-8000-00805f9b34fb"
+# Triones controllers advertise this name too. In a scan it stays theirs; on
+# connecting, an FFE1 characteristic says it is one of these instead.
+_SHARED_WITH_TRIONES = "ledble"
+_HEADER_7 = "7e 07 04 ff 00 01 02 01 ef", "7e 07 04 00 00 00 02 01 ef"
+_HEADER_4 = "7e 04 04 f0 00 01 ff 00 ef", "7e 04 04 00 00 00 ff 00 ef"
+_PLAIN_ON = "7e 00 04 01 00 00 00 00 ef", "7e 00 04 00 00 00 ff 00 ef"
+_COLOUR = "7e 00 05 03 r g b 00 ef"
+_MELK_EFFECT, _MELK_SPEED = "7e 05 03 v 06 ff ff 00 ef", "7e 04 02 v ff ff ff 00 ef"
+# MELK will not take commands until it has heard this, and the last frame of it
+# switches the strip off.
+_MELK_GREETING = EffectSequence((packet(0x7E, 0x07, 0x83), packet(0x7E, 0x04, 0x04)), 1.0)
+# MELK effects have codes of their own; only those LumaBLE already has a name for.
+_MELK_O_EFFECTS = (
+    EffectPreset("static_color", 0),
+    EffectPreset("smooth_rainbow", 0x10),
+    EffectPreset("jump_rgb", 0x80),
+    EffectPreset("fade_spectrum", 0x90),
+)
+_MELK_EFFECTS = (EffectPreset("static_color", 0), EffectPreset("fade_spectrum", 0x05))
+
+
+@dataclass(frozen=True, slots=True)
+class ElkModel:
+    prefix: str  # what the advertised name starts with, lower case
+    power: tuple[str, str]  # on, off
+    colour: str = _COLOUR
+    brightness: str = "7e 00 01 i 00 00 00 00 ef"
+    effect: str = "7e 00 03 v 03 00 00 00 ef"
+    speed: str = "7e 00 02 v 00 00 00 00 ef"
+    effects: tuple[EffectPreset, ...] | None = None  # None: the usual 23
+    greeting: EffectSequence | None = None
+    writes_ffe1: bool = False  # found only by name and an FFE1 characteristic
+
+
+# Longest prefix first, so ELK-BLEDOM0E is not taken for something shorter.
+ELK_MODELS: tuple[ElkModel, ...] = (
+    ElkModel(
+        "elk-bledom0e", _HEADER_7, colour="7e 07 05 03 r g b 0a ef", brightness="7e 04 01 i 01 ff 02 01 ef",
+        effect="7e 07 03 v 03 ff ff 00 ef", speed="7e 07 02 v 00 00 00 00 ef",
+    ),
+    ElkModel(
+        "elk-bledob", _HEADER_7, colour="7e 07 05 03 r g b 0a ef", brightness="7e 04 01 i 01 ff 02 01 ef",
+        effect="7e 07 03 v 03 ff ff 00 ef", speed="7e 07 02 v 00 00 00 00 ef",
+    ),
+    ElkModel("elk-bleddm", _HEADER_4, brightness="7e 04 01 i ff 00 ff 00 ef"),
+    ElkModel("elk-lampl", _PLAIN_ON, brightness="7e 04 01 i ff 00 ff 00 ef"),
+    ElkModel("elk-bulb2", ("7e 00 04 f0 00 01 ff 00 ef", "7e 00 04 00 00 00 ff 00 ef"),
+             brightness="7e 04 01 i ff 00 ff 00 ef"),
+    ElkModel("elk-bulb", _PLAIN_ON, brightness="7e 04 01 i ff 00 ff 00 ef"),
+    ElkModel(
+        "melk-og10", ("7e 07 04 ff 00 01 02 01 ef", "7e 07 04 00 00 00 02 00 ef"),
+        brightness="7e 04 01 i ff 00 ff 00 ef", effect=_MELK_EFFECT, speed=_MELK_SPEED,
+        effects=_MELK_O_EFFECTS, greeting=_MELK_GREETING,
+    ),
+    ElkModel(
+        "melk-oa21", _HEADER_4, brightness="7e 04 01 i 01 ff ff 00 ef", effect=_MELK_EFFECT, speed=_MELK_SPEED,
+        effects=(EffectPreset("static_color", 0),), greeting=_MELK_GREETING,
+    ),
+    ElkModel(
+        "melk-o", _HEADER_4, brightness="7e 04 01 i 01 ff ff 00 ef", effect=_MELK_EFFECT, speed=_MELK_SPEED,
+        effects=_MELK_O_EFFECTS, greeting=_MELK_GREETING,
+    ),
+    ElkModel(
+        "melk", _PLAIN_ON, brightness="7e 04 01 i ff 00 ff 00 ef", effect=_MELK_EFFECT, speed=_MELK_SPEED,
+        effects=_MELK_EFFECTS, greeting=_MELK_GREETING,
+    ),
+    ElkModel(
+        "jackyled", ("7e 04 04 01 ff ff ff 00 ef", "7e 04 04 00 00 00 00 00 ef"),
+        colour="7e 07 05 03 r b g 00 ef",  # this one takes red, blue, green
+        brightness="7e 04 01 i ff ff ff 00 ef", effect="7e 05 03 v 03 ff ff 00 ef", writes_ffe1=True,
+    ),
+    ElkModel(
+        "xrocker", ("7b ff 04 01 ff ff ff ff bf", "7b ff 04 00 ff ff ff ff bf"),
+        colour="7b ff 05 03 r g b ff bf", brightness="7b 04 01 i ff ff ff ff bf",
+        effect="7b ff 03 v 03 ff ff ff bf", speed="7b ff 02 v ff ff ff ff bf", writes_ffe1=True,
+    ),
+    ElkModel("ledble", _PLAIN_ON, writes_ffe1=True),
+)
+
+
+def elk_model_for(name: str | None) -> ElkModel | None:
+    lowered = (name or "").strip().lower()
+    for model in ELK_MODELS:
+        if lowered.startswith(model.prefix):
+            return model
+    return None
+
+
+def _fill(template: str, **values: int) -> bytes:
+    out = []
+    for token in template.split():
+        if token in values:
+            out.append(clamp(values[token], 0, 255))
+        else:
+            out.append(int(token, 16))
+    return bytes(out)
+
+
 BLEDOM_DETECTION_SERVICE_UUIDS = frozenset(
     {
         TARGET_SERVICE_UUID,
@@ -90,6 +209,7 @@ class BledomDriver(LedBleDriver):
     id = "bledom"
     display_name = "BLEDOM"
     name_tokens = ("bledom", "elk-bledom")
+    protocol_notes = "ELK-BLEDOM and its clones; other ELK, MELK, JACKYLED and XROCKER models are experimental."
     scan_service_uuids = frozenset({TARGET_SERVICE_UUID})
     known_write_uuids = frozenset(
         {
@@ -110,13 +230,36 @@ class BledomDriver(LedBleDriver):
             "0000ffe0-0000-1000-8000-00805f9b34fb",
         }
     )
-    effects = BLEDOM_EFFECTS
-
     def __init__(self) -> None:
         self._working_variants: dict[str, str] = {}
+        self._model: ElkModel | None = None
 
     def reset_runtime_state(self) -> None:
         self._working_variants = {}
+
+    def configure_for_device(self, name: str | None) -> None:
+        """Pick the bytes for this strip by the name it advertises."""
+        self._model = elk_model_for(name)
+
+    @property
+    def experimental(self) -> bool:  # type: ignore[override]
+        return self._model is not None
+
+    def experimental_for_scan(self, name: str) -> bool:
+        return elk_model_for(name) is not None
+
+    @property
+    def effects(self) -> tuple[EffectPreset, ...]:  # type: ignore[override]
+        if self._model is not None and self._model.effects is not None:
+            return self._model.effects
+        return BLEDOM_EFFECTS
+
+    def greeting(self) -> EffectSequence | None:
+        return self._model.greeting if self._model is not None else None
+
+    @property
+    def greeting_switches_off(self) -> bool:  # type: ignore[override]
+        return self.greeting() is not None
 
     def remember_working_payload(self, payload: bytes) -> None:
         if not payload:
@@ -162,6 +305,9 @@ class BledomDriver(LedBleDriver):
         normalized_service_uuids = {normalize_uuid(uuid) for uuid in service_uuids}
         if any(token in lowered_name for token in self.name_tokens):
             return True
+        model = elk_model_for(name)
+        if model is not None and model.prefix != _SHARED_WITH_TRIONES:
+            return True
         return bool(normalized_service_uuids & BLEDOM_DETECTION_SERVICE_UUIDS)
 
     def matches_services(self, name: str, services: Iterable[Any]) -> bool:
@@ -176,18 +322,28 @@ class BledomDriver(LedBleDriver):
             for characteristic in service.characteristics:
                 characteristic_uuid_set.add(normalize_uuid(characteristic.uuid))
 
+        model = elk_model_for(name)
+        if model is not None:
+            # LEDBLE is also a Triones name: only the FFE1 kind is this family.
+            return not model.writes_ffe1 or _FFE1_WRITE_UUID in characteristic_uuid_set
         return bool(
             service_uuid_set & BLEDOM_DETECTION_SERVICE_UUIDS
             or characteristic_uuid_set & BLEDOM_DETECTION_CHARACTERISTIC_UUIDS
         )
 
     def power_payloads(self, enabled: bool) -> list[bytes]:
+        if self._model is not None:
+            return [_fill(self._model.power[0 if enabled else 1])]
         return self._variant_payloads("power", build_power_command(enabled), build_alt_power_command(enabled))
 
     def color_payloads(self, red: int, green: int, blue: int) -> list[bytes]:
+        if self._model is not None:
+            return [_fill(self._model.colour, r=red, g=green, b=blue)]
         return self._variant_payloads("color", build_color_command(red, green, blue), build_alt_color_command(red, green, blue))
 
     def brightness_payloads(self, value_percent: int) -> list[bytes]:
+        if self._model is not None:
+            return [_fill(self._model.brightness, i=clamp(value_percent, 0, 100))]
         return self._variant_payloads(
             "brightness",
             build_brightness_command(value_percent),
@@ -195,9 +351,15 @@ class BledomDriver(LedBleDriver):
         )
 
     def effect_payload(self, code: int) -> bytes | None:
+        if self._model is not None:
+            if int(code) == 0 or int(code) not in {effect.code for effect in self.effects}:
+                return None
+            return _fill(self._model.effect, v=int(code))
         if int(code) not in BLEDOM_EFFECT_CODES:
             return None
         return build_effect_command(code)
 
     def speed_payload(self, value_percent: int) -> bytes | None:
+        if self._model is not None:
+            return _fill(self._model.speed, v=clamp(value_percent, 0, 100))
         return build_speed_command(value_percent)

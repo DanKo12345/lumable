@@ -125,6 +125,30 @@ def test_the_settings_that_produced_the_colour_are_in_the_report() -> None:
     )
 
 
+
+def test_a_two_zone_sample_reports_both_halves() -> None:
+    """The left half alone describes half of what the strip was given, and a
+    "the right side is wrong" report would have nothing to point at."""
+    metrics = LiveSyncMetrics()
+    token = metrics.start(100.0)
+    metrics.frame_captured(token, 100.1)
+    metrics.frame_processed(token, 100.1, frame_ms=4.0)
+
+    text = _text(
+        metrics.report(101.0),
+        running=True,
+        settings={
+            "profile": "desktop", "region": "full", "monitor": 0, "intensity": 55, "smoothness": 65,
+            "raw_rgb": (1, 2, 3), "final_rgb": (4, 5, 6), "layout": "zones",
+            "raw_zones": ((1, 2, 3), (7, 8, 9)), "final_zones": ((4, 5, 6), (10, 11, 12)),
+        },
+    )
+
+    assert (
+        "last colour (two zones, screen order): left raw #010203 -> final #040506, "
+        "right raw #070809 -> final #0A0B0C"
+    ) in text
+
 def test_a_run_with_no_completed_frame_names_no_settings() -> None:
     """There are no settings that produced a colour, because no colour was
     produced. Printing the current ones would invent a sample."""

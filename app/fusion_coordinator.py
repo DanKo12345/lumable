@@ -72,6 +72,8 @@ _MIN_BEAT_HOLD_S = 0.22
 
 # How many recent beats the delay figures describe.
 _BEAT_DELAY_SAMPLES = 120
+_ZONE_SEND_INTERVAL_S = 0.08
+_ZONE_REFRESH_INTERVAL_S = 1.5
 
 
 class FusionCoordinator(QObject):
@@ -141,6 +143,10 @@ class FusionCoordinator(QObject):
         self._stop_sources: Callable[[], None] | None = None
         self._sink: Callable[..., None] | None = None
         self._initial: RGB = (0, 0, 0)
+        self._zone_sink: Callable[[tuple[RGB, RGB]], bool] | None = None
+        self._last_zones: tuple[RGB, RGB] | None = None
+        self._next_zone_send = 0.0
+        self._zone_refresh_after = 0.0
 
     # ── running ───────────────────────────────────────────────────────
     def is_running(self) -> bool:
@@ -153,6 +159,7 @@ class FusionCoordinator(QObject):
         mode: str,
         initial: RGB = (0, 0, 0),
         measures_a_link: bool = True,
+        zone_sink: Callable[[tuple[RGB, RGB]], bool] | None = None,
     ) -> None:
         """Take the output. ``sink`` is the only route to the strip from here.
 
@@ -179,6 +186,8 @@ class FusionCoordinator(QObject):
         self._dropped_screen = 0
         self._dropped_music = 0
         self._sink = sink
+        self._zone_sink = zone_sink
+        self.invalidate_zone_output()
         self._measures_a_link = bool(measures_a_link)
         self._initial = initial
         self._held_beat = None
@@ -196,6 +205,7 @@ class FusionCoordinator(QObject):
             self._pending_music = None
         self._screen_token = 0
         self._music_token = 0
+        self._zone_sink = None
 
     # ── what counts as the current run ────────────────────────────────
     def expect_screen(self, token: int) -> None:
@@ -360,6 +370,7 @@ class FusionCoordinator(QObject):
         changed here: whoever calls this decides when writing may resume, and
         that decision waits for a frame captured after this moment.
         """
+        self._silence_engine()
         if self._stop_sources is not None:
             # Stopped first, and not as a formality: a capture that is already
             # running hands back the token it already has, so without this the
@@ -391,6 +402,12 @@ class FusionCoordinator(QObject):
             self._pending_base = None
             self._pending_music = None
         self._compositor.forget_inputs()
+        self.invalidate_zone_output()
+
+    def invalidate_zone_output(self) -> None:
+        self._last_zones = None
+        self._next_zone_send = 0.0
+        self._zone_refresh_after = 0.0
 
     def output_allowed(self) -> bool:
         return self._compositor.output_allowed
@@ -409,6 +426,7 @@ class FusionCoordinator(QObject):
             brightness_factor=1.0,
             source="screen",
             at=sample.captured_at,
+            zones=getattr(sample, "zones", None),
         )
         with self._lock:
             self._pending_base = base
@@ -496,7 +514,17 @@ class FusionCoordinator(QObject):
 
         frame = self._compositor.compose(beat_gain=self._beat_gain)
         self._last_frame = frame
-        if frame.should_send and frame.output_rgb is not None:
+        if frame.output_zones is not None and self._zone_sink is not None:
+            self._silence_engine()
+            now = self._clock()
+            changed = frame.output_zones != self._last_zones or now >= self._zone_refresh_after
+            if frame.should_send and now >= self._next_zone_send and changed:
+                self._next_zone_send = now + _ZONE_SEND_INTERVAL_S
+                if self._zone_sink(frame.output_zones):
+                    self._last_zones = frame.output_zones
+                    self._zone_refresh_after = now + _ZONE_REFRESH_INTERVAL_S
+        elif frame.should_send and frame.output_rgb is not None:
+            self._last_zones = None
             # Taken, not recomputed. The compositor is the only place that turns
             # a base, a factor and a beat into three bytes; anything watching
             # this frame sees the same three.
@@ -513,6 +541,7 @@ class FusionCoordinator(QObject):
         else:
             # Nothing should go out, including anything already aimed.
             self._silence_engine()
+            self._last_zones = None
         self.frame_composed.emit(frame)
 
     # ── what happened ─────────────────────────────────────────────────

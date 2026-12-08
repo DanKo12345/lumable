@@ -2,6 +2,55 @@
 
 All notable changes to LumaBLE will be documented here.
 
+## [0.4.6] - 2026-12-08
+
+LumaBLE now reads back what the strip is showing, drives more controller families, can light a
+strip's own white LED, and can put the strip in Home Assistant over MQTT.
+
+### Added
+
+- Govee H617A: two zones across a single strip, each following its half of the screen
+  or a colour picked manually. The preview shows both zones, and either side can be swapped.
+- The strip's state is read back when it connects: power, brightness, colour and the running scene
+  or effect. Changes made with a remote or the maker's app show up in LumaBLE while it stays
+  connected. Checked on the Govee H617A; on Triones and Magic Home BLE it is experimental.
+- MQTT for Home Assistant (Pro): the strip appears through MQTT discovery as a light with power,
+  brightness, colour and its effects under their names in the app. It shows as unavailable while
+  LumaBLE is closed or no strip is connected. The broker password is stored encrypted for the
+  Windows user and is never included in a backup.
+- A White LED slider for Triones and Magic Home controllers that report a white channel (RGBW or
+  RGB/W), instead of white mixed from red, green and blue. Experimental.
+- Experimental controllers, written from published protocol notes and not yet tried on the
+  hardware: ELK-BLEDOB, ELK-BLEDOM0E, ELK-BLEDDM, ELK-LAMPL, ELK-BULB, MELK, JACKYLED, XROCKER and
+  LEDBLE with their own command bytes, and other Govee H6xxx lights over Bluetooth (power,
+  brightness and whole-strip colour). An amber badge marks these controllers before you connect and
+  stays visible while they are connected.
+- Zengge LEDnetWF controllers are recognised from their advertisement. They are not controlled yet.
+- Govee H617A: 14 DIY patterns that run on the strip itself, and **Smooth rainbow** (Pro), a slow
+  whole-strip colour cycle played by the app. The scene called Rainbow is now **Rainbow wave**.
+- Five new app effects: Two-colour breathing, Fireplace, Rainbow, Hue drift and Disco.
+- The effect preview shows each H617A scene in its own colours and motion.
+- DIY effects get a third transition, **Fade & hold**.
+
+### Changed
+
+- The Rainbow quick mode uses Smooth rainbow on the H617A when Pro is active.
+- Flashing app and DIY effects stay at or below three flashes a second at any speed.
+- DIY fades keep each colour at full strength at its peak, and flicker and twinkle no longer repeat
+  a visible pattern. Changing the speed no longer makes playback jump.
+- A full DIY library (eight effects) refuses a new one instead of silently dropping the oldest. An
+  imported effect whose name is taken is saved as "Name (2)".
+
+### Fixed
+
+- The Govee H617A no longer drops an idle connection after about ten seconds.
+- Diagnostics stays open if Windows closes a Bluetooth connection during refresh.
+- Magic Home BLE built-in effects were sent with the effect number in the wrong place, so the
+  controller read effect 0. They are now sent as the protocol describes, and take the speed slider.
+- Connecting a second strip of the same kind to a group no longer resets the first strip's driver.
+- The DIY editor no longer crashes on a step duration that is not a number, and its preview shows
+  cuts as cuts instead of blending them.
+
 ## [0.4.5] - 2026-11-20
 
 LumaBLE now controls the Govee H617A over Bluetooth, including its built-in lighting scenes.

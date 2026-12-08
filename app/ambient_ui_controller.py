@@ -3,12 +3,14 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import QGraphicsOpacityEffect
 
 from app.ambient_controller import AmbientController
 from app.feature_gate import can_use
 from app.screen_profiles import normalize_profile_id
-from app.storage import save_settings
+from app.storage import save_settings, validate_zone_colors
+from app.widgets.ambient_preview import Zones
 from app.widgets.animation_helpers import play_or_complete
 
 _DEFAULTS = {"region": "full", "saturation": 55, "smoothing": 65, "monitor": 0, "profile": "desktop"}
@@ -24,6 +26,13 @@ class AmbientUiController:
     def __init__(self, host: Any) -> None:
         self._host = host
         self._ambient = AmbientController(host)
+        self._layout = "single"
+        self._swap_sides = False
+        self._zones_active = False
+        self._zone_source = "screen"
+        self._zone_colors: Zones | None = None
+        self._resume_screen_target: str | None = None
+        self._manual_pending = False
 
     def wire(self) -> None:
         host = self._host
@@ -31,6 +40,13 @@ class AmbientUiController:
         self._setup_tune_button_reveal()
         host.ambient_toggle_button.clicked.connect(self._toggle)
         host.ambient_profile_segment.selected.connect(lambda _key: self._on_options_changed())
+        host.ambient_layout_segment.selected.connect(self._set_layout)
+        host.ambient_zone_source_segment.selected.connect(self._set_zone_source)
+        for index, button in enumerate(host.ambient_zone_color_buttons):
+            button.clicked.connect(lambda _checked=False, index=index: self._pick_zone_color(index))
+        host.ambient_zone_swap_button.clicked.connect(self._swap_zones)
+        host.ambient_zone_test_button.clicked.connect(host._fusion_ui.test_zones)
+        host._ble.mirrors_changed.connect(lambda _addresses: self.refresh_status())
         host.fusion_mode_segment.selected.connect(self._on_mode_changed)
         host.fusion_tune_button.toggled.connect(self._on_tune_toggled)
         host.ambient_area_selector.selected.connect(lambda _region: self._on_options_changed())
@@ -41,11 +57,13 @@ class AmbientUiController:
         # The preview shows raw → final; only the final colour drives BLE (wired
         # to the engine inside the controller).
         self._ambient.preview_sampled.connect(self._update_preview)
+        self._ambient.screen_sampled.connect(self._update_zone_preview, Qt.QueuedConnection)
         self._ambient.failed.connect(self._on_failed)
         # A reconnect is only Screen Sync's business while Screen Sync is the
         # one driving the strip; the signal itself belongs to the whole app.
         host._ble.reconnect_succeeded.connect(self._on_reconnected)
         self.sync_controls()
+        self._size_zone_actions()
         self.refresh_lock()
 
     def _on_reconnected(self, _address: str) -> None:
@@ -100,6 +118,10 @@ class AmbientUiController:
             host.ambient_monitor_combo.blockSignals(False)
         self._refresh_value_labels()
         self._refresh_profile_description()
+        self._layout = "zones" if saved.get("layout") == "zones" else "single"
+        self._swap_sides = bool(saved.get("swap_sides", False))
+        self._zone_colors = validate_zone_colors(saved.get("zone_colors"))
+        self._refresh_layout()
 
     def is_running(self) -> bool:
         """Whether the screen is driving the strip — in either mode.
@@ -306,9 +328,207 @@ class AmbientUiController:
         label = getattr(host, "ambient_status_label", None)
         if label is None:
             return
-        label.setText(host._tr(host._fusion_ui.status_key()))
+        key = "ambient.layout.manual_status" if self.manual_zone_mode() else host._fusion_ui.status_key()
+        label.setText(host._tr(key))
         label.setVisible(True)
         self.sync_toggle_label()
+        self._refresh_layout()
+
+    def _layout_available(self) -> bool:
+        host = self._host
+        mode = getattr(host._fusion_ui, "mode", None)
+        if mode is None or mode() != "screen":
+            return False
+        if not host._is_connected:
+            return True
+        supports = getattr(host._ble, "supports_screen_zones", None)
+        return supports is not None and supports()
+
+    def zones_active(self) -> bool:
+        return self._layout == "zones" and self._layout_available()
+
+    def manual_zone_mode(self) -> bool:
+        return self._zone_source == "manual" and self.zones_active()
+
+    def map_zones(self, zones):
+        return (zones[1], zones[0]) if self._swap_sides else zones
+
+    def _refresh_layout(self) -> None:
+        host = self._host
+        if not hasattr(host, "ambient_layout_row"):
+            return
+        visible = self._layout_available()
+        active = self.zones_active()
+        if not active:
+            self._reset_zone_source()
+        manual = self.manual_zone_mode()
+        host.ambient_layout_row.setVisible(visible)
+        host.ambient_layout_divider.setVisible(visible)
+        if host.ambient_layout_segment.current_key() != self._layout:
+            host.ambient_layout_segment.set_current(self._layout, animate=False)
+        host.ambient_zone_source_row.setVisible(active)
+        host.ambient_zone_source_divider.setVisible(active)
+        if host.ambient_zone_source_segment.current_key() != self._zone_source:
+            host.ambient_zone_source_segment.set_current(self._zone_source, animate=False)
+        host.ambient_zone_actions.setVisible(active)
+        host.ambient_zone_test_button.setVisible(not manual)
+        host.ambient_capture_options.setVisible(not manual)
+        host.ambient_profile_segment.setEnabled(not manual and can_use("ambient_sync"))
+        host.ambient_preview.setVisible(not manual)
+        host.ambient_manual_zones.setVisible(manual)
+        if manual:
+            self._render_manual_zone_colors()
+        self._refresh_swap_button()
+        host.ambient_preview.set_zone_layout(active)
+        if active != self._zones_active:
+            self._zones_active = active
+            host._fusion_ui.zone_layout_changed(restart_capture=self._ambient.is_running())
+        self.refresh_zone_test()
+
+    def refresh_zone_test(self) -> None:
+        host = self._host
+        if hasattr(host, "ambient_zone_test_button"):
+            active = self._zones_active
+            host.ambient_zone_test_button.setEnabled(active and host._fusion_ui.can_test_zones())
+            key = "stop_test" if active and host._fusion_ui.testing_zones() else "test"
+            host.ambient_zone_test_button.setText(host._tr(f"ambient.layout.{key}"))
+
+    def _size_zone_actions(self) -> None:
+        host = self._host
+        font = QFont(host.ambient_zone_test_button.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        metrics = QFontMetrics(font)
+        for button, keys in (
+            (host.ambient_zone_test_button, ("test", "stop_test")),
+            (host.ambient_zone_swap_button, ("swap",)),
+        ):
+            width = max(metrics.horizontalAdvance(host._tr(f"ambient.layout.{key}")) for key in keys)
+            button.setMinimumWidth(width + button.iconSize().width() + host._sz(32))
+
+    def _set_layout(self, key: str) -> None:
+        self._layout = key
+        self._persist()
+        self._refresh_layout()
+
+    def _swap_zones(self) -> None:
+        if self.manual_zone_mode():
+            first, second = self._manual_zone_colors()
+            self._commit_manual_zone_colors((second, first))
+            return
+        self._swap_sides = not self._swap_sides
+        self._refresh_swap_button()
+        self._persist()
+        self._host._fusion_ui.zone_layout_changed(restart_capture=False)
+
+    def _refresh_swap_button(self) -> None:
+        button = self._host.ambient_zone_swap_button
+        swapped = self._swap_sides and not self.manual_zone_mode()
+        button.setCheckable(not self.manual_zone_mode())
+        button.setChecked(swapped)
+        button.set_role("accent_soft" if swapped else "ghost")
+
+    def _reset_zone_source(self) -> None:
+        self._zone_source = "screen"
+        self._resume_screen_target = None
+        self._manual_pending = False
+
+    def _set_zone_source(self, source: str) -> None:
+        if source not in ("screen", "manual") or source == self._zone_source or not self.zones_active():
+            return
+        host = self._host
+        if source == "manual":
+            had_colors = self._zone_colors is not None
+            self._zone_colors = self._manual_zone_colors()
+            self._zone_source = "manual"
+            if not had_colors:
+                self._persist()
+            if self.is_running():
+                self._resume_screen_target = host._fusion_ui.target()
+                self._stop()
+            self.refresh_status()
+            if had_colors and self._resume_screen_target != "preview_only":
+                self._manual_pending = True
+                self.apply_pending_zone_colors()
+            return
+        target = self._resume_screen_target
+        self._reset_zone_source()
+        self.refresh_status()
+        if target == "preview_only" or (target == "live" and host.power_button.isChecked()):
+            host.ambient_toggle_button.setChecked(True)
+            self._start(target=target)
+
+    def _manual_zone_colors(self) -> Zones:
+        if self._zone_colors is not None:
+            return self._zone_colors
+        # From the screen, never from the preview: during "Test" the preview shows
+        # the identification red and blue, which are not anybody's colours.
+        screen = self._host._fusion_ui.last_screen_zones()
+        if screen is not None:
+            return screen
+        color = self._host._current_color()
+        rgb = (color.red(), color.green(), color.blue())
+        return (rgb, rgb)
+
+    def _can_write_manual_zones(self) -> bool:
+        host = self._host
+        return (
+            self.manual_zone_mode() and host._is_connected
+            and can_use("ambient_sync") and host.power_button.isChecked()
+        )
+
+    def _render_manual_zone_colors(self) -> None:
+        host = self._host
+        for index, (button, rgb) in enumerate(zip(host.ambient_zone_color_buttons, self._manual_zone_colors(), strict=True)):
+            color = QColor(*rgb)
+            linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in color.getRgbF()[:3]]
+            luminance = sum(c * weight for c, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
+            ink = "#000000" if luminance > 0.179 else "#ffffff"
+            rounded = "left" if index == 0 else "right"
+            button.setStyleSheet(
+                f"QPushButton {{ background: {color.name()}; color: {ink}; border: 1px solid transparent;"
+                f"border-top-{rounded}-radius: 8px; border-bottom-{rounded}-radius: 8px; padding: 0 9px; }}"
+                f"QPushButton:hover, QPushButton:focus {{ border: 2px solid {ink}; }}"
+            )
+            button.setToolTip(f"{button.text()} · {color.name().upper()}")
+
+    def _pick_zone_color(self, index: int) -> None:
+        if not self.manual_zone_mode():
+            return
+        host = self._host
+        button = host.ambient_zone_color_buttons[index]
+        initial = QColor(*self._manual_zone_colors()[index])
+        address = host._ble.primary_address() if host._is_connected else None
+
+        def selected(color: QColor) -> None:
+            if not self.manual_zone_mode() or not color.isValid():
+                return
+            colors = list(self._manual_zone_colors())
+            colors[index] = (color.red(), color.green(), color.blue())
+            same_strip = bool(address) and address == host._ble.primary_address()
+            self._commit_manual_zone_colors((colors[0], colors[1]), apply_now=same_strip)
+
+        host._open_color_picker(
+            button.text(), initial, selected, lambda: button.setFocus() if button.isVisible() else None
+        )
+
+    def _commit_manual_zone_colors(self, colors: Zones, *, apply_now: bool = True) -> None:
+        self._zone_colors = colors
+        self._manual_pending = True
+        self._persist()
+        self._render_manual_zone_colors()
+        if apply_now:
+            self.apply_pending_zone_colors()
+
+    def apply_pending_zone_colors(self) -> None:
+        if not self._manual_pending or not self._can_write_manual_zones():
+            return
+        host = self._host
+        host.stop_streams()
+        host._color_apply_debounce.stop()
+        host._local_color_debounce.stop()
+        host._effect_debounce.stop()
+        host._note_manual_scene_change()
+        self._manual_pending = not host._ble.set_manual_zone_colors(self._manual_zone_colors())
 
     def sync_toggle_label(self) -> None:
         """What the button offers to do next: light the strip, or show it here."""
@@ -317,9 +537,14 @@ class AmbientUiController:
         if button is None:
             return
         button.setText(host._tr(host._fusion_ui.toggle_label_key()))
+        manual = self.manual_zone_mode()
+        button.setEnabled(not manual)
         caption = getattr(host, "ambient_preview_label", None)
         if caption is not None:
-            caption.setText(host._tr(host._fusion_ui.preview_hint_key()))
+            key = host._fusion_ui.preview_hint_key()
+            if manual:
+                key = "ambient.layout.strip" if self._can_write_manual_zones() else "ambient.layout.manual_preview"
+            caption.setText(host._tr(key))
 
     def stats(self) -> dict:
         return {
@@ -383,6 +608,9 @@ class AmbientUiController:
         the Local API, answering a phone — has to ask about that separately.
         """
         host = self._host
+        if self.manual_zone_mode():
+            self._reset_zone_source()
+            self.refresh_status()
         if mode is not None:
             # An explicit mode from a scene or the API. Set before the gate, so
             # the gate is asked about the mode being requested rather than the
@@ -430,9 +658,10 @@ class AmbientUiController:
             return
         self._start()
 
-    def _start(self) -> None:
+    def _start(self, *, target: str | None = None) -> None:
         host = self._host
-        if not host._fusion_ui.activate():
+        started = host._fusion_ui.activate() if target is None else host._fusion_ui.activate(target=target)
+        if not started:
             host.ambient_toggle_button.setChecked(False)
             self.refresh_status()
             reason = host._fusion_ui.last_reason()
@@ -467,6 +696,7 @@ class AmbientUiController:
             smoothness=int(host.ambient_smoothing_slider.value()),
             region=host.ambient_area_selector.current_region(),
             monitor_index=self._selected_monitor(),
+            two_zones=self.zones_active(),
         )
 
     def _selected_monitor(self) -> int:
@@ -498,6 +728,19 @@ class AmbientUiController:
         host = self._host
         host.ambient_mode_title_label.setText(host._tr("ambient.mode_title"))
         host.ambient_profile_title_label.setText(host._tr("ambient.profile_title"))
+        host.ambient_layout_title.setText(host._tr("ambient.layout.title"))
+        host.ambient_zone_source_title.setText(host._tr("ambient.layout.source"))
+        host.ambient_zone_source_segment.setAccessibleName(host._tr("ambient.layout.source"))
+        host.ambient_zone_source_segment.set_labels(
+            {key: host._tr(f"ambient.layout.source_{key}") for key in ("screen", "manual")}
+        )
+        for side, button in zip(("left", "right"), host.ambient_zone_color_buttons, strict=True):
+            button.setText(host._tr(f"ambient.layout.{side}"))
+        host.ambient_layout_segment.set_labels(
+            {key: host._tr(f"ambient.layout.{key}") for key in ("single", "zones")}
+        )
+        host.ambient_zone_swap_button.setText(host._tr("ambient.layout.swap"))
+        self._size_zone_actions()
         self._refresh_profile_description()
         self.refresh_status()
 
@@ -511,6 +754,9 @@ class AmbientUiController:
             "smoothing": int(host.ambient_smoothing_slider.value()),
             "monitor": self._selected_monitor(),
             "profile": host.ambient_profile_segment.current_key(),
+            "layout": self._layout,
+            "swap_sides": self._swap_sides,
+            "zone_colors": self._zone_colors,
         }
         save_settings(host._settings)
 
@@ -523,7 +769,12 @@ class AmbientUiController:
         "what the strip was given" rather than two stages of the same sum with
         the interesting part left out.
         """
-        self._host.ambient_preview.set_source((raw_r, raw_g, raw_b))
+        if not self.zones_active():
+            self._host.ambient_preview.set_source((raw_r, raw_g, raw_b))
+
+    def _update_zone_preview(self, sample) -> None:
+        if sample.raw_zones is not None and self._ambient.accepts_sample(sample) and self.zones_active():
+            self._host.ambient_preview.set_zone_source(sample.raw_zones)
 
     def _on_failed(self, reason: str) -> None:
         host = self._host

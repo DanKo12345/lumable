@@ -30,6 +30,7 @@ PRO_FEATURES = frozenset(
         "tray_quick_controls",
         "unlimited_profiles",
         "diy_effects",
+        "mqtt",
     }
 )
 

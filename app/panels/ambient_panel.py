@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from app.capture_regions import REGION_IDS
 from app.panels.card_header import add_pro_badge
@@ -145,6 +145,32 @@ def build_ambient_section(host: PanelHost) -> GlassCard:
     host.ambient_profile_description.setText(host._tr("ambient.profile.desktop_desc"))
     profile_layout.addWidget(host.ambient_profile_segment, 0, Qt.AlignVCenter)
     settings_layout.addWidget(profile_row)
+    host.ambient_layout_divider = divider(host)
+    settings_layout.addWidget(host.ambient_layout_divider)
+    host.ambient_layout_row, layout_controls, host.ambient_layout_title, _, _ = list_row(
+        host, "monitor", _SYNC_TINT, host._tr("ambient.layout.title"), with_status=False
+    )
+    host.ambient_layout_segment = SegmentedControl(
+        [(key, host._tr(f"ambient.layout.{key}")) for key in ("single", "zones")]
+    )
+    host.ambient_layout_segment.set_metrics(pad=9)
+    layout_controls.addWidget(host.ambient_layout_segment, 0, Qt.AlignVCenter)
+    settings_layout.addWidget(host.ambient_layout_row)
+    host.ambient_layout_divider.hide()
+    host.ambient_layout_row.hide()
+    host.ambient_zone_source_divider = divider(host)
+    host.ambient_zone_source_row, source_controls, host.ambient_zone_source_title, _, _ = list_row(
+        host, "color", _SYNC_TINT, host._tr("ambient.layout.source"), with_status=False
+    )
+    host.ambient_zone_source_segment = SegmentedControl(
+        [(key, host._tr(f"ambient.layout.source_{key}")) for key in ("screen", "manual")]
+    )
+    host.ambient_zone_source_segment.set_metrics(pad=9)
+    source_controls.addWidget(host.ambient_zone_source_segment, 0, Qt.AlignVCenter)
+    settings_layout.addWidget(host.ambient_zone_source_divider)
+    settings_layout.addWidget(host.ambient_zone_source_row)
+    host.ambient_zone_source_divider.hide()
+    host.ambient_zone_source_row.hide()
     host.ambient_card.content_layout.addWidget(settings)
 
     host.ambient_preview_label = QLabel(host._tr("ambient.preview_hint"))
@@ -152,12 +178,46 @@ def build_ambient_section(host: PanelHost) -> GlassCard:
     host.ambient_card.content_layout.addWidget(host.ambient_preview_label)
     host.ambient_preview = AmbientPreview()
     host.ambient_card.content_layout.addWidget(host.ambient_preview)
+    host.ambient_manual_zones = QWidget()
+    manual_colors = QHBoxLayout(host.ambient_manual_zones)
+    manual_colors.setContentsMargins(0, 0, 0, 0)
+    manual_colors.setSpacing(host._sz(4))
+    host.ambient_zone_color_buttons = tuple(
+        QPushButton(host._tr(f"ambient.layout.{side}"), host.ambient_manual_zones)
+        for side in ("left", "right")
+    )
+    for button in host.ambient_zone_color_buttons:
+        button.setFixedHeight(host._sz(42))
+        button.setCursor(Qt.PointingHandCursor)
+        button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        manual_colors.addWidget(button, 1)
+    host.ambient_card.content_layout.addWidget(host.ambient_manual_zones)
+    host.ambient_manual_zones.hide()
+    host.ambient_zone_actions = QWidget()
+    zone_actions = QHBoxLayout(host.ambient_zone_actions)
+    zone_actions.setContentsMargins(0, 0, 0, 0)
+    host.ambient_zone_test_button = host._button(host._tr("ambient.layout.test"), "ghost")
+    host.ambient_zone_test_button.set_icon_kind("monitor")
+    host.ambient_zone_swap_button = host._button(host._tr("ambient.layout.swap"), "ghost")
+    host.ambient_zone_swap_button.set_icon_kind("refresh-cw")
+    host.ambient_zone_swap_button.setCheckable(True)
+    for button in (host.ambient_zone_test_button, host.ambient_zone_swap_button):
+        button.setIconSize(QSize(host._sz(15), host._sz(15)))
+        button.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
+        zone_actions.addWidget(button)
+    zone_actions.addStretch(1)
+    host.ambient_card.content_layout.addWidget(host.ambient_zone_actions)
+    host.ambient_zone_actions.hide()
 
     # Two nudges on top of the profile — not a wall of filters.
+    host.ambient_capture_options = QWidget()
+    capture_options = QVBoxLayout(host.ambient_capture_options)
+    capture_options.setContentsMargins(0, 0, 0, 0)
+    capture_options.setSpacing(host.ambient_card.content_layout.spacing())
     host.ambient_saturation_slider = host._slider("purple")
     host.ambient_saturation_slider.setRange(0, 100)
     host.ambient_saturation_value = host._pill("55%")
-    host.ambient_card.content_layout.addLayout(
+    capture_options.addLayout(
         host._slider_row(
             host._tr("ambient.intensity"),
             host.ambient_saturation_slider,
@@ -169,7 +229,7 @@ def build_ambient_section(host: PanelHost) -> GlassCard:
     host.ambient_smoothing_slider = host._slider("blue")
     host.ambient_smoothing_slider.setRange(0, 100)
     host.ambient_smoothing_value = host._pill("65%")
-    host.ambient_card.content_layout.addLayout(
+    capture_options.addLayout(
         host._slider_row(
             host._tr("ambient.smoothness"),
             host.ambient_smoothing_slider,
@@ -189,7 +249,7 @@ def build_ambient_section(host: PanelHost) -> GlassCard:
         labels={region: host._tr(f"ambient.region.{region}") for region in REGION_IDS},
         tooltips={region: host._tr(f"ambient.region_tip.{region}") for region in REGION_IDS},
     )
-    host.ambient_card.content_layout.addWidget(host.ambient_area_selector)
+    capture_options.addWidget(host.ambient_area_selector)
 
     # Secondary capture params kept below: the monitor, if there is a choice.
     extra = QHBoxLayout()
@@ -207,5 +267,6 @@ def build_ambient_section(host: PanelHost) -> GlassCard:
         host.ambient_monitor_combo = monitor_combo
         extra.addWidget(monitor_combo)
     extra.addStretch(1)
-    host.ambient_card.content_layout.addLayout(extra)
+    capture_options.addLayout(extra)
+    host.ambient_card.content_layout.addWidget(host.ambient_capture_options)
     return host.ambient_card

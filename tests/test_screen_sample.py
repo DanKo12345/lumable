@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 
-from app.screen_sample import RGB, SampleConfig, detect_active_rect, extract_color, sample_step_for
+from app.screen_sample import RGB, SampleConfig, detect_active_rect, extract_color, extract_zones, sample_step_for
 
 
 def _frame(width: int, height: int, pixel) -> bytes:
@@ -45,6 +45,40 @@ def test_pixel_offset_is_row_major_bgra() -> None:
 
 def test_short_buffer_is_black() -> None:
     assert extract_color(b"\x00\x00", 100, 100) == (0, 0, 0)
+
+
+def test_zones_use_one_frame_and_keep_the_odd_center_column_on_the_right() -> None:
+    left, right = (235, 30, 0), (0, 80, 205)
+    buffer = _frame(21, 20, lambda x, _y: left if x < 10 else right)
+    assert extract_zones(buffer, 21, 20, SampleConfig(reject_black_bars=False)) == (left, right)
+
+
+def test_zones_ignore_global_letterbox_but_keep_a_dark_side_black() -> None:
+    black, gold, blue = (0, 0, 0), (255, 160, 10), (30, 80, 250)
+    config = SampleConfig(reject_black_bars=True, dominant=False)
+    letterbox = _frame(100, 100, lambda x, y: black if y < 12 or y >= 88 else (gold if x < 50 else blue))
+    assert extract_zones(letterbox, 100, 100, config) == (gold, blue)
+    partial = _frame(100, 100, lambda x, _y: black if x < 50 else blue)
+    assert extract_zones(partial, 100, 100, config) == (black, blue)
+
+
+def test_zone_edges_are_the_screens_border_not_the_middle_of_the_picture() -> None:
+    """Each half leans toward the bezel beside it, as one colour leans toward
+    all four. Measured from the half instead, the seam down the middle of the
+    screen weighs as much as the bezel and the centre of the picture wins."""
+    red, blue, grey = (255, 0, 0), (0, 0, 255), (128, 128, 128)
+    width, height = 64, 36
+
+    def pixel(x, _y):
+        distance_from_bezel = min(x, width - 1 - x)
+        if distance_from_bezel < 8:
+            return blue  # a narrower band against the bezel...
+        if distance_from_bezel >= width // 2 - 10:
+            return red  # ...outweighs a wider one against the middle
+        return grey
+
+    buffer = _frame(width, height, pixel)
+    assert extract_zones(buffer, width, height, SampleConfig(reject_black_bars=False)) == (blue, blue)
 
 
 # ── uniform / blend ───────────────────────────────────────────────────

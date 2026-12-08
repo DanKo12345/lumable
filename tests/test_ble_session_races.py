@@ -8,6 +8,37 @@ from app import ble as module
 from app.ble import BleController, ConnectionLostError
 
 
+@pytest.mark.parametrize("dropped", ["primary", "extra"])
+def test_diagnostics_survives_winrt_session_closing(dropped):
+    class Client:
+        reads = 0
+
+        def __init__(self, closing):
+            self.closing = closing
+
+        @property
+        def is_connected(self):
+            self.reads += 1
+            if self.closing:
+                raise OSError(None, "The object invoked has disconnected from its clients.", None, -2147417848)
+            return True
+
+    controller = BleController.__new__(BleController)
+    controller._client = primary = Client(dropped == "primary")
+    controller._device = SimpleNamespace(name="Primary", address="AA")
+    controller._driver = controller._write_characteristic = None
+    controller._write_characteristics = []
+    extra = Client(dropped == "extra")
+    controller._mirror_connections = [SimpleNamespace(client=extra, device=SimpleNamespace(name="Extra"), address="BB")]
+
+    report = controller.diagnostics_snapshot()
+
+    assert report["connected"] is (dropped != "primary")
+    assert [item["connected"] for item in report["strips"]] == [dropped != "primary", dropped != "extra"]
+    assert [item["address"] for item in report["strips"]] == ["AA", "BB"]
+    assert primary.reads == extra.reads == 1
+
+
 def test_write_retry_never_moves_to_a_replacement_connection():
     controller = BleController.__new__(BleController)
     replacement = SimpleNamespace(write_gatt_char=AsyncMock())

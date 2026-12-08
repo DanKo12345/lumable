@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -11,7 +12,20 @@ from PySide6.QtWidgets import (
 )
 
 from app.diy_effect_controller import DiyEffectController
-from app.diy_effects import MAX_MS, MAX_STEPS, MIN_STEPS, MOTION_KEYS, DiyEffect, DiyStep
+from app.diy_effects import (
+    MAX_MS,
+    MAX_SAVED,
+    MAX_STEPS,
+    MIN_STEP_MS,
+    MIN_STEPS,
+    MOTION_KEYS,
+    DiyEffect,
+    DiyStep,
+    clean_transition,
+    cycle_seconds,
+    step_timing,
+)
+from app.diy_effects import TRANSITIONS as TRANSITION_KEYS
 from app.effect_share import decode_effect, encode_effect
 from app.feature_gate import can_use
 from app.storage import save_settings
@@ -26,6 +40,41 @@ _DEFAULT_STEPS = [
 
 def _clean_motion(value: object) -> str:
     return value if value in MOTION_KEYS else "none"
+
+
+def _clean_duration(value: object) -> int:
+    """A step duration the editor can show and the strip can play."""
+    try:
+        milliseconds = int(value)
+    except (TypeError, ValueError, OverflowError):
+        milliseconds = 1000
+    return max(MIN_STEP_MS, min(MAX_MS, milliseconds))
+
+
+def parse_seconds(text: str) -> int | None:
+    """Milliseconds typed as seconds ("1.5" or "1,5"), or None if it isn't a
+    usable number. Out-of-range values are brought into range."""
+    try:
+        seconds = float(text.strip().replace(",", "."))
+    except ValueError:
+        return None
+    if not math.isfinite(seconds):
+        return None
+    return max(MIN_STEP_MS, min(MAX_MS, round(seconds * 1000)))
+
+
+def unique_name(name: str, taken: list[str]) -> str:
+    """``name``, or ``name (2)``, ``name (3)``... if the library already has it."""
+    used = {item.lower() for item in taken}
+    if name.lower() not in used:
+        return name
+    number = 2
+    while True:
+        suffix = f" ({number})"
+        candidate = name[: 40 - len(suffix)] + suffix
+        if candidate.lower() not in used:
+            return candidate
+        number += 1
 
 
 class DiyUiController:
@@ -76,7 +125,7 @@ class DiyUiController:
             if not isinstance(item, dict):
                 continue
             rgb = item.get("rgb", [255, 255, 255])
-            duration = int(item.get("duration_ms", 1000))
+            duration = _clean_duration(item.get("duration_ms", 1000))
             self._steps.append({
                 "id": self._take_id(), "rgb": list(rgb), "duration_ms": duration,
                 "motion": _clean_motion(item.get("motion", "none")),
@@ -87,7 +136,7 @@ class DiyUiController:
                     "id": self._take_id(), "rgb": list(step["rgb"]),
                     "duration_ms": step["duration_ms"], "motion": step["motion"],
                 })
-        self._transition = "cut" if str(config.get("transition", "smooth")) == "cut" else "smooth"
+        self._transition = clean_transition(config.get("transition"))
         host.diy_speed_slider.jump_to(int(config.get("speed", 50)))
         host.diy_speed_value.setText(f"{host.diy_speed_slider.value()}%")
         self._sync_transition_segment()
@@ -138,7 +187,7 @@ class DiyUiController:
             self._steps.append({
                 "id": self._take_id(),
                 "rgb": list(item.get("rgb", [255, 255, 255])),
-                "duration_ms": int(item.get("duration_ms", 1000)),
+                "duration_ms": _clean_duration(item.get("duration_ms", 1000)),
                 "motion": _clean_motion(item.get("motion", "none")),
             })
         while len(self._steps) < MIN_STEPS:
@@ -147,7 +196,7 @@ class DiyUiController:
                 "id": self._take_id(), "rgb": list(default["rgb"]),
                 "duration_ms": default["duration_ms"], "motion": default["motion"],
             })
-        self._transition = "cut" if str(entry.get("transition", "smooth")) == "cut" else "smooth"
+        self._transition = clean_transition(entry.get("transition"))
         host.diy_speed_slider.jump_to(int(entry.get("speed", 50)))
         host.diy_speed_value.setText(f"{host.diy_speed_slider.value()}%")
         self._sync_transition_segment()
@@ -180,11 +229,16 @@ class DiyUiController:
         overlay.closed.connect(lambda: setattr(self, "_save_overlay", None))
         overlay.open()
 
-    def _do_save(self, name: str) -> None:
+    def _do_save(self, name: str) -> bool:
         host = self._host
         name = name.strip()[:40]
         if not name or not isinstance(host._settings, dict):
-            return
+            return False
+        replacing = any(str(e.get("name", "")).lower() == name.lower() for e in self._saved_list())
+        if not replacing and len(self._saved_list()) >= MAX_SAVED:
+            # Never push an older effect out of the library to make room.
+            host._show_error(host._tr("diy.library_full", count=MAX_SAVED))
+            return False
         snapshot = {
             "name": name,
             "steps": [{"rgb": list(s["rgb"]), "duration_ms": int(s["duration_ms"]), "motion": s.get("motion", "none")} for s in self._steps],
@@ -193,10 +247,11 @@ class DiyUiController:
         }
         saved = [e for e in self._saved_list() if str(e.get("name", "")).lower() != name.lower()]
         saved.append(snapshot)
-        host._settings["diy_saved"] = saved[-8:]
+        host._settings["diy_saved"] = saved
         save_settings(host._settings)
         self._refresh_saved_combo(select_name=name)
         host._log(host._tr("diy.saved_log", name=name))
+        return True
 
     def _delete_saved(self) -> None:
         host = self._host
@@ -273,7 +328,8 @@ class DiyUiController:
             return
         self._load_effect(entry)
         name = str(entry.get("name", "")).strip()[:40] or host._tr("diy.import_default_name")
-        self._do_save(name)
+        # An imported effect never replaces one of the user's own of that name.
+        self._do_save(unique_name(name, [str(e.get("name", "")) for e in self._saved_list()]))
 
     def _take_id(self) -> int:
         value = self._next_id
@@ -409,11 +465,10 @@ class DiyUiController:
         step = self._step_by_id(step_id)
         if step is None:
             return
-        try:
-            seconds = float(text.replace(",", "."))
-        except ValueError:
+        milliseconds = parse_seconds(text)
+        if milliseconds is None:
             return
-        step["duration_ms"] = max(0, min(MAX_MS, round(seconds * 1000)))
+        step["duration_ms"] = milliseconds
         self._rebuild_rows()
         self._after_change()
 
@@ -453,7 +508,7 @@ class DiyUiController:
         self._after_change()
 
     def _on_transition_selected(self, key: str) -> None:
-        self._transition = "cut" if key == "cut" else "smooth"
+        self._transition = clean_transition(key)
         self._after_change()
 
     def _on_speed_changed(self) -> None:
@@ -471,12 +526,9 @@ class DiyUiController:
         steps: list[DiyStep] = []
         for step in self._steps:
             rgb = tuple(int(c) for c in step["rgb"])
-            duration = int(step["duration_ms"])
+            transition_ms, hold_ms = step_timing(self._transition, int(step["duration_ms"]))
             motion = _clean_motion(step.get("motion", "none"))
-            if self._transition == "cut":
-                steps.append(DiyStep(rgb=rgb, transition_ms=0, hold_ms=duration, motion=motion))
-            else:
-                steps.append(DiyStep(rgb=rgb, transition_ms=duration, hold_ms=0, motion=motion))
+            steps.append(DiyStep(rgb=rgb, transition_ms=transition_ms, hold_ms=hold_ms, motion=motion))
         return DiyEffect(steps=tuple(steps), speed=int(self._host.diy_speed_slider.value()))
 
     def _toggle_run(self) -> None:
@@ -554,8 +606,18 @@ class DiyUiController:
         preview = getattr(self._host, "diy_preview", None)
         if preview is not None:
             preview.set_colors([tuple(int(c) for c in s["rgb"]) for s in self._steps])
-            preview.set_smooth(self._transition == "smooth")
+            preview.set_smooth(self._transition != "cut")
             preview.set_effect(self._build_effect())
+        self._update_cycle_hint()
+
+    def _update_cycle_hint(self) -> None:
+        host = self._host
+        hint = getattr(host, "diy_playback_hint", None)
+        if hint is None:
+            return
+        seconds = cycle_seconds(self._build_effect())
+        hint.setText(host._tr("diy.cycle_length", seconds=f"{seconds:.1f}"))
+        hint.setVisible(True)
 
     def _sync_transition_segment(self) -> None:
         self._host.diy_transition_segment.set_current(self._transition, animate=False)
@@ -592,13 +654,12 @@ class DiyUiController:
         host.diy_timeline_label.setText(host._tr("diy.timeline"))
         host.diy_timeline_hint.setText(host._tr("diy.timeline_hint"))
         host.diy_playback_label.setText(host._tr("diy.playback"))
-        host.diy_playback_hint.setText(host._tr("diy.playback_hint"))
+        self._update_cycle_hint()
         host.diy_add_button.setText(host._tr("diy.add_step"))
         host.diy_transition_label.setText(host._tr("diy.transition"))
-        host.diy_transition_segment.set_labels({
-            "smooth": host._tr("diy.transition_smooth"),
-            "cut": host._tr("diy.transition_cut"),
-        })
+        host.diy_transition_segment.set_labels(
+            {key: host._tr(f"diy.transition_{key}") for key in TRANSITION_KEYS}
+        )
         self._sync_transition_segment()
         running = self._fx.is_running()
         host.diy_run_button.set_icon_kind("square" if running else "circle-play")

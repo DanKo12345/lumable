@@ -6,6 +6,9 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from app.theme import qcolor_from_token, theme_manager
 
+RGB = tuple[int, int, int]
+Zones = tuple[RGB, RGB]
+
 
 class AmbientPreview(QWidget):
     """A full-width bar that shows the colour currently sent to the strip.
@@ -26,6 +29,22 @@ class AmbientPreview(QWidget):
         # the two halves now arrive separately, and "no result yet" must not be
         # mistaken for "this is the one-capsule kind".
         self._single = False
+        self._zone_layout = False
+        self._zone_source: Zones | None = None
+        self._zone_final: Zones | None = None
+
+    def set_zone_layout(self, enabled: bool) -> None:
+        if enabled != self._zone_layout:
+            self._zone_layout = enabled
+            self.clear()
+
+    def set_zone_source(self, zones: Zones) -> None:
+        self._zone_source = zones
+        self.update()
+
+    def set_zone_final(self, zones: Zones) -> None:
+        self._zone_final = zones
+        self.update()
 
     def set_color(self, red: int, green: int, blue: int) -> None:
         self._color = (int(red), int(green), int(blue))
@@ -62,14 +81,17 @@ class AmbientPreview(QWidget):
 
     def clear_final(self) -> None:
         """Nothing is being shown any more, but the screen is still being read."""
-        if self._color is None:
+        if self._color is None and self._zone_final is None:
             return
         self._color = None
+        self._zone_final = None
         self.update()
 
     def clear(self) -> None:
         self._color = None
         self._raw = None
+        self._zone_source = None
+        self._zone_final = None
         self._single = False
         self.update()
 
@@ -135,6 +157,25 @@ class AmbientPreview(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         rect = QRectF(self.rect()).adjusted(1.0, 5.0, -1.0, -5.0)
+
+        if self._zone_layout:
+            left, right = self._dual_rects(rect)
+            for half, colors in ((left, self._zone_source), (right, self._zone_final)):
+                mid = half.center().x()
+                clips = (
+                    QRectF(half.left(), half.top(), mid - half.left() - 1.0, half.height()),
+                    QRectF(mid + 1.0, half.top(), half.right() - mid - 1.0, half.height()),
+                )
+                for index, clip in enumerate(clips):
+                    painter.save()
+                    painter.setClipRect(clip)
+                    if colors is None:
+                        self._fill_placeholder(painter, half)
+                    else:
+                        self._fill_capsule(painter, half, colors[index])
+                    painter.restore()
+            self._draw_arrow(painter, rect)
+            return
 
         # Legacy single colour (set_color) — full-width capsule.
         if self._single and self._color is not None:

@@ -107,6 +107,24 @@ def test_narrow_quick_mode_row_keeps_all_shortcuts_reachable(window, monkeypatch
     assert row.more_button.isHidden()
 
 
+def test_connect_button_stays_beside_the_experimental_badge_at_minimum_width(window):
+    window.resize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+    window.show()
+    select_section(window, "settings")
+    window._ble_events.populate_devices([
+        {"name": "ihoment_H6159_1A2B", "address": "02:00:00:00:61:59", "experimental": True},
+    ])
+    QApplication.processEvents()
+
+    button = window.connect_button
+    badge = window.device_primary_experimental
+    text = window.device_primary_heading.geometry().united(window.device_primary_meta.geometry())
+    assert button.isVisible() and badge.isVisible()
+    assert abs(button.geometry().center().y() - text.center().y()) <= 2
+    assert badge.geometry().right() < button.geometry().left()
+    assert badge.width() >= badge.sizeHint().width()
+
+
 def test_first_run_header_searches_instead_of_writing_power(window, monkeypatch):
     scan = Mock()
     power = Mock()

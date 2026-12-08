@@ -69,8 +69,10 @@ class SoftwareEffectController(QObject):
 
     def _tick(self) -> None:
         elapsed_ms = self._elapsed.restart()
-        # Advance the animation phase in real time (cycles loop at 1.0).
-        self._phase = (self._phase + (elapsed_ms / 1000.0) * self._speed) % 1.0
+        # Advance the animation phase in real time. Not wrapped at 1.0: effects
+        # built on noise would otherwise repeat every cycle. Folded back only
+        # every 100 000 cycles, to keep the float precise over days.
+        self._phase = (self._phase + (elapsed_ms / 1000.0) * self._speed) % 100_000.0
         base = self._base_provider() if self._base_provider is not None else (255, 255, 255)
         red, green, blue = render(self._effect, self._phase, base)
         self._engine.set_target(red, green, blue)

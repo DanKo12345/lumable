@@ -39,7 +39,7 @@ def test_magic_home_driver_is_explicitly_ble_not_wifi() -> None:
     assert driver.display_name == "Magic Home BLE"
     assert driver.transport == "BLE"
     assert "Wi-Fi" in driver.protocol_notes
-    assert driver.supports_effect_speed() is False
+    assert driver.supports_effect_speed() is True
 
 
 def test_magic_home_brightness_uses_rgb_scaling_only() -> None:
@@ -71,14 +71,19 @@ def test_magic_home_effect_payload_range() -> None:
     driver = MagicHomeDriver()
 
     assert driver.effect_payload(0x24) is None
-    assert driver.effect_payload(0x25) == bytes.fromhex("bb 00 01 25 44")
-    assert driver.effect_payload(0x38) == bytes.fromhex("bb 00 01 38 44")
+    # bb <effect> <delay> 44: the effect second, the delay (1 fastest, 31 slowest) third.
+    assert driver.effect_payload(0x25) == bytes.fromhex("bb 25 10 44")
+    assert driver.effect_payload(0x38) == bytes.fromhex("bb 38 10 44")
     assert driver.effect_payload(0x39) is None
+    assert driver.effect_payload_with_speed(0x26, 100) == bytes.fromhex("bb 26 01 44")
+    assert driver.effect_payload_with_speed(0x26, 0) == bytes.fromhex("bb 26 1f 44")
+    assert driver.effect_payload_with_speed(0x39, 50) is None
 
 
 def test_magic_home_effect_command_clamps_only_helper_input() -> None:
-    assert build_effect_command(0x25) == bytes.fromhex("bb 00 01 25 44")
-    assert build_effect_command(0x38) == bytes.fromhex("bb 00 01 38 44")
+    assert build_effect_command(0x25) == bytes.fromhex("bb 25 10 44")
+    assert build_effect_command(0x38) == bytes.fromhex("bb 38 10 44")
+    assert build_effect_command(0x99) == bytes.fromhex("bb 38 10 44")
 
 
 def test_magic_home_detects_scan_by_explicit_name() -> None:

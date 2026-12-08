@@ -3,6 +3,7 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
+from app.diy_effects import TRANSITIONS
 from app.panels.card_header import add_pro_badge
 from app.panels.list_rows import Hairline
 from app.panels.types import PanelHost
@@ -66,8 +67,9 @@ def build_diy_section(host: PanelHost) -> GlassCard:
     host.diy_card.content_layout.addWidget(timeline)
     host.diy_card.content_layout.addWidget(Hairline())
 
+    # The hint under the heading says how long one loop really takes.
     playback, playback_layout, host.diy_playback_label, host.diy_playback_hint = _section(
-        host, "diy.playback"
+        host, "diy.playback", "diy.playback_hint"
     )
     options = QHBoxLayout()
     options.setContentsMargins(0, 0, 0, 0)
@@ -77,10 +79,7 @@ def build_diy_section(host: PanelHost) -> GlassCard:
     host.diy_transition_label.setObjectName("settingsRowTitle")
     options.addWidget(host.diy_transition_label)
     host.diy_transition_segment = SegmentedControl(
-        [
-            ("smooth", host._tr("diy.transition_smooth")),
-            ("cut", host._tr("diy.transition_cut")),
-        ]
+        [(key, host._tr(f"diy.transition_{key}")) for key in TRANSITIONS]
     )
     options.addWidget(host.diy_transition_segment)
     options.addStretch(1)

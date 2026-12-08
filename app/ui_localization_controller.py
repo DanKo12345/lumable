@@ -133,6 +133,7 @@ class UiLocalizationController:
         host._set_slider_label_text("slider.blue", host._tr("slider.blue"))
         host._set_slider_label_text("slider.brightness", host._tr("slider.brightness"))
         host._set_slider_label_text("slider.temperature", host._tr("slider.temperature"))
+        host._set_slider_label_text("slider.white_led", host._tr("slider.white_led"))
 
     def _apply_effect_texts(self) -> None:
         host = self._host
@@ -449,6 +450,7 @@ class UiLocalizationController:
         advanced_open = host.api_advanced_toggle.isChecked()
         host.api_advanced_toggle.setText(host._tr("api.advanced_hide" if advanced_open else "api.advanced"))
         host._local_api.relocalize()
+        host._mqtt.relocalize()
 
     def _apply_diagnostics_texts(self) -> None:
         host = self._host

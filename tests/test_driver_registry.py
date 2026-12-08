@@ -6,7 +6,7 @@ from app.widgets.effect_preview_strip import effect_semantic_key
 
 
 def test_driver_registry_contains_unique_supported_drivers() -> None:
-    assert [driver.id for driver in DRIVERS] == ["govee_h617a", "bledom", "banlanx", "magic_home", "triones"]
+    assert [driver.id for driver in DRIVERS] == ["govee_h617a", "bledom", "banlanx", "magic_home", "triones", "govee_ble"]
     assert set(DRIVER_BY_ID) == {driver.id for driver in DRIVERS}
 
 
@@ -16,9 +16,13 @@ def test_all_declared_driver_effects_have_payloads_or_are_static() -> None:
             if effect.code == 0:
                 continue
 
-            payload = driver.effect_payload(effect.code)
-            sequence = driver.effect_sequence(effect.code)
-            assert (payload is not None) != (sequence is not None), (driver.id, effect)
+            built = (
+                driver.effect_payload(effect.code),
+                driver.effect_sequence(effect.code),
+                driver.effect_animation(effect.code),
+            )
+            # Exactly one way to play it: a command, an upload, or the app.
+            assert sum(item is not None for item in built) == 1, (driver.id, effect)
 
 
 def test_all_declared_driver_effect_codes_are_unique() -> None:
@@ -44,6 +48,8 @@ def test_single_packet_effect_payloads_keep_their_code_byte() -> None:
     for driver in DRIVERS:
         for effect in driver.effects:
             if effect.code == 0 or driver.effect_sequence(effect.code) is not None:
+                continue
+            if driver.effect_animation(effect.code) is not None:
                 continue
             payload = driver.effect_payload(effect.code)
 
@@ -91,6 +97,7 @@ def test_driver_effect_speed_support_is_explicit() -> None:
         "govee_h617a": False,
         "bledom": True,
         "banlanx": True,
-        "magic_home": False,
+        "magic_home": True,
         "triones": True,
+        "govee_ble": False,
     }

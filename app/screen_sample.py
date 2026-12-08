@@ -164,18 +164,33 @@ def _edge_proximity(x: int, y: int, rect: ActiveRect) -> float:
     return max(0.0, 1.0 - nearest)
 
 
-def extract_color(buffer: bytes, width: int, height: int, config: SampleConfig | None = None) -> RGB:
-    """Reduce a BGRA frame to one representative RGB (see the module docstring)."""
+def extract_color(
+    buffer: bytes,
+    width: int,
+    height: int,
+    config: SampleConfig | None = None,
+    *,
+    rect: ActiveRect | None = None,
+    edge_rect: ActiveRect | None = None,
+) -> RGB:
+    """Reduce a BGRA frame to one representative RGB (see the module docstring).
+
+    ``rect`` is the part of the frame that is sampled; ``edge_rect`` is the one
+    whose border the edge weighting favours, by default the same. They differ
+    for a zone: half a screen is sampled, but its inner side is the middle of
+    the picture, not a border.
+    """
     config = config or SampleConfig()
     channels = 4
     if width <= 0 or height <= 0 or len(buffer) < width * height * channels:
         return (0, 0, 0)
 
-    rect = (
+    rect = rect or (
         detect_active_rect(buffer, width, height, channels=channels)
         if config.reject_black_bars
         else ActiveRect(0, 0, width, height)
     )
+    edge_rect = edge_rect or rect
     step = max(1, config.sample_step)
 
     # Per-hue-bin accumulators (bin _HUE_BINS is the near-grey catch-all).
@@ -201,7 +216,7 @@ def extract_color(buffer: bytes, width: int, height: int, config: SampleConfig |
             plain_count += 1
 
             chroma = max(r, g, b) - min(r, g, b)
-            edge = 1.0 + config.edge_weight * _edge_proximity(x, y, rect)
+            edge = 1.0 + config.edge_weight * _edge_proximity(x, y, edge_rect)
             weight = (chroma + config.chroma_floor) * edge
 
             if chroma <= config.chroma_floor:
@@ -235,3 +250,24 @@ def extract_color(buffer: bytes, width: int, height: int, config: SampleConfig |
             round(sum(bins_b) / total_w),
         )
     return (plain_r // plain_count, plain_g // plain_count, plain_b // plain_count)
+
+
+def extract_zones(buffer: bytes, width: int, height: int, config: SampleConfig) -> tuple[RGB, RGB]:
+    """Sample both halves from the same grab and exclude black bars only once."""
+    if width <= 0 or height <= 0 or len(buffer) < width * height * 4:
+        return (0, 0, 0), (0, 0, 0)
+    rect = detect_active_rect(buffer, width, height) if config.reject_black_bars else ActiveRect(0, 0, width, height)
+    middle = width // 2
+    if not rect.left < middle < rect.right:
+        color = extract_color(buffer, width, height, config, rect=rect)
+        return color, color
+    # Each half is weighted toward the picture's own border: the seam between
+    # them is the middle of the screen and must not count as an edge.
+    return (
+        extract_color(
+            buffer, width, height, config, rect=ActiveRect(rect.left, rect.top, middle, rect.bottom), edge_rect=rect
+        ),
+        extract_color(
+            buffer, width, height, config, rect=ActiveRect(middle, rect.top, rect.right, rect.bottom), edge_rect=rect
+        ),
+    )

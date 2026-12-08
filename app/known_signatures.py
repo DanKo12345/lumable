@@ -50,6 +50,26 @@ def _payload_bytes(payload: str) -> bytes:
         return b""
 
 
+# Zengge's LEDnetWF controllers take company identifiers 0x5A00-0x5AFF and put
+# their product number at bytes 8-9 of the payload. Their protocol depends on
+# that product (lednetwf_ble by 8none1, MIT, documents dozens), and LumaBLE has
+# none of them to check one against, so they are named, not driven.
+_ZENGGE_COMPANY_IDS = range(0x5A00, 0x5B00)
+_ZENGGE_PRODUCT_AT = slice(8, 10)
+
+
+def _zengge(manufacturer_data: dict[int, str]) -> KnownDevice | None:
+    for company_id, payload in manufacturer_data.items():
+        if int(company_id) not in _ZENGGE_COMPANY_IDS:
+            continue
+        data = _payload_bytes(payload)
+        if len(data) < _ZENGGE_PRODUCT_AT.stop:
+            continue
+        product = int.from_bytes(data[_ZENGGE_PRODUCT_AT], "big")
+        return KnownDevice(key=f"zengge_lednetwf_{product:04x}", display_name=f"Zengge LEDnetWF (0x{product:02X})")
+    return None
+
+
 def identify(manufacturer_data: dict[int, str] | None) -> KnownDevice | None:
     """Name the device from its advertised manufacturer data, or None.
 
@@ -62,11 +82,9 @@ def identify(manufacturer_data: dict[int, str] | None) -> KnownDevice | None:
     payload = _payload_bytes(manufacturer_data.get(_BANLANX_COMPANY_ID, ""))
     # Length is checked before indexing: a truncated advertisement is common
     # enough, and it must read as "not identified" rather than raise.
-    if len(payload) < 2:
-        return None
-    if payload[0] == _SP630E_MODEL and payload[1] == _SP6XX_FAMILY:
+    if len(payload) >= 2 and payload[0] == _SP630E_MODEL and payload[1] == _SP6XX_FAMILY:
         return _SP630E
-    return None
+    return _zengge(manufacturer_data)
 
 
 def identify_record(record) -> KnownDevice | None:

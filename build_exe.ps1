@@ -60,6 +60,7 @@ try {
         --collect-all "soundcard" `
         --collect-all "sounddevice" `
         --collect-all "segno" `
+        --hidden-import "paho.mqtt.client" `
         --exclude-module "PySide6.QtQml" `
         --exclude-module "PySide6.QtQmlMeta" `
         --exclude-module "PySide6.QtQmlModels" `

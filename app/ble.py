@@ -24,7 +24,8 @@ from app.ble_drivers import (
     get_driver_by_id,
     probe_driver_candidates,
 )
-from app.ble_drivers.base import EffectSequence, LedBleDriver, clamp
+from app.ble_drivers.base import DeviceState, EffectSequence, LedBleDriver, clamp
+from app.ble_drivers.govee_h617a import GoveeH617ADriver
 from app.ble_reliability import WritePacer, classify_disconnect, reconnect_delay
 from app.ble_routing import plan_targets, swap_primary
 from app.color_fade import color_distance, fade_frames
@@ -48,6 +49,12 @@ SCAN_SECONDS = 5.0
 WRITE_TIMEOUT_SECONDS = 3.0
 WRITE_RETRY_ATTEMPTS = 2
 WRITE_RETRY_DELAY_SECONDS = 0.12
+# Reading the state back: questions are spaced so the controller answers each,
+# and an answer that has not come by the deadline is not waited for.
+STATE_QUERY_GAP_SECONDS = 0.1
+STATE_READ_TIMEOUT_SECONDS = 2.0
+# Two readings of one colour can differ by rounding inside the controller.
+STATE_COLOR_TOLERANCE = 2
 # Reconnect with escalating back-off instead of giving up after a few seconds,
 # so a strip that was switched off at the wall for a while still re-pairs when
 # it comes back. Delays (seconds) per attempt; the last value repeats.
@@ -111,6 +118,14 @@ NO_TARGET = object()
 
 
 @dataclass
+class _StateReading:
+    """Answers gathered for one round of questions to the primary strip."""
+
+    state: DeviceState = field(default_factory=DeviceState)
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+@dataclass
 class _OperationState:
     """Everything known about one tracked operation, in a single object.
 
@@ -147,6 +162,11 @@ class BleController(QObject):
     status_changed = Signal(str)
     devices_discovered = Signal(list)
     connected_changed = Signal(bool, str)
+    # What the primary strip said it shows (a DeviceState), read back from it:
+    # once on connecting, and again whenever it changed without the app.
+    device_state_read = Signal(object)
+    # Whether the strip just connected has a white LED of its own.
+    white_channel_changed = Signal(bool)
     error_occurred = Signal(str)
     shutdown_finished = Signal()
     # Carries a BleOperationResult. An object rather than positional arguments so
@@ -188,6 +208,7 @@ class BleController(QObject):
         self._last_green = 182
         self._last_blue = 255
         self._last_brightness = 100
+        self._last_white = 0  # the strip's own white LED, where it has one
         self._current_effect_code = 0
         # Tracks whether the user wants the strip on, so a scene can be restored
         # after an unexpected reconnect (e.g. the strip was power-cycled).
@@ -211,6 +232,21 @@ class BleController(QObject):
         self._ble_history: list[dict[str, str]] = []
         self._last_ble_error = ""
         self._stream_busy = False
+        self._screen_zone_generation = 0
+        self._zone_output = None
+        # When each live link last carried a write, for controllers that close an
+        # idle one (see LedBleDriver.keepalive_interval_seconds).
+        # Keyed by id(client): a link is identified by its client object, and
+        # entries for links that are gone are pruned by the keepalive loop.
+        self._link_activity: dict[int, float] = {}
+        self._keepalive_task: asyncio.Task | None = None
+        # Reading the state back. Every write to the primary that is not a
+        # question moves the command count on; an answer is trusted only if no
+        # command went out after the question it answers.
+        self._state_reading: _StateReading | None = None
+        self._command_generation = 0
+        self._poll_generation = -1
+        self._state_refresh_pending = False
         # Reliability: keep discrete commands from arriving back-to-back, and
         # remember how long the last session lasted so a flapping link backs off
         # faster than one that dropped after a healthy run.
@@ -587,6 +623,72 @@ class BleController(QObject):
             observer=observer,
         )
 
+    def supports_screen_zones(self) -> bool:
+        return isinstance(self._driver, GoveeH617ADriver) and not self.mirror_addresses()
+
+    def invalidate_screen_zones(self) -> None:
+        self._screen_zone_generation += 1
+
+    def _screen_zone_write(self, zones):
+        return self._write_screen_zones(
+            zones, self._client, self._write_characteristic, self._driver, self._screen_zone_generation
+        )
+
+    def set_screen_zones_stream(self, zones, observer: Callable[[bool], None] | None = None) -> bool:
+        if self._stream_busy or not self.supports_screen_zones() or self._client is None:
+            return False
+        self._fade_seq = getattr(self, "_fade_seq", 0) + 1
+        self._desired_power_on = True
+        self._stream_busy = True
+        return self._submit_stream(self._screen_zone_write(zones), observer)
+
+    def restore_screen_zones(self, zones) -> None:
+        if self.supports_screen_zones() and self._client is not None:
+            self._submit(self._write_current_zones(zones))
+
+    def set_manual_zone_colors(self, zones) -> bool:
+        if not self.supports_screen_zones() or self._client is None or self._write_characteristic is None:
+            return False
+        self._fade_seq = getattr(self, "_fade_seq", 0) + 1
+        # The pair the strip should show from now on, whether or not this write
+        # gets through: a reconnect restores it instead of an older one.
+        self._zone_output = (self._primary_address(), zones)
+        self._submit(self._write_current_zones(zones))
+        return True
+
+    def has_zone_output(self) -> bool:
+        """Whether the main strip is meant to show two halves rather than one colour."""
+        saved = getattr(self, "_zone_output", None)
+        return saved is not None and self.supports_screen_zones() and self._primary_address() == saved[0]
+
+    async def _write_current_zones(self, zones) -> None:
+        # Resolved when the command runs, not when it was queued: a reconnect in
+        # between must not turn the write into a silent no-op.
+        await self._write_screen_zones(zones, self._client, self._write_characteristic, self._driver, None)
+
+    async def _write_screen_zones(self, zones, client, characteristic, driver, generation: int | None) -> None:
+        if (
+            (generation is not None and generation != self._screen_zone_generation) or client is not self._client
+            or driver is not self._driver or characteristic is not self._write_characteristic
+            or not self.supports_screen_zones() or characteristic is None
+        ):
+            return
+        if not client.is_connected:
+            self._start_reconnect_after_connection_loss()
+            raise ConnectionLostError("BLE connection was lost before the zone write.")
+        # Recorded before the first packet: a pair cut off half way is still the
+        # one this strip should show, and the reconnect that follows restores it.
+        self._zone_output = (self._primary_address(), zones)
+        # Serialize the pair as one frame. Never retry a half with an older colour.
+        for payload in driver.screen_zone_payloads(*zones):
+            if client is not self._client or not client.is_connected:
+                raise ConnectionLostError("BLE connection changed during the zone write.")
+            error = await self._write_attempt(characteristic, payload, False, client=client)
+            if error is not None:
+                raise error
+        if self.active_effect_uses_sequence():
+            self._current_effect_code = 0
+
     def _submit_stream(self, coroutine, observer: Callable[[bool], None] | None = None) -> bool:
         """Run a streaming write. Returns whether it was accepted.
 
@@ -690,7 +792,11 @@ class BleController(QObject):
             return True
         if self._driver is None:
             return True
-        return self._effect_sequence(self._driver, int(code)) is not None or self._driver.effect_payload(int(code)) is not None
+        return (
+            self._effect_sequence(self._driver, int(code)) is not None
+            or self._effect_animation(self._driver, int(code)) is not None
+            or self._driver.effect_payload(int(code)) is not None
+        )
 
     def supports_effect_speed(self) -> bool:
         if self._driver is None:
@@ -704,7 +810,12 @@ class BleController(QObject):
         return self.effect_uses_sequence(getattr(self, "_current_effect_code", 0))
 
     def effect_uses_sequence(self, code: int) -> bool:
-        return self._driver is not None and self._effect_sequence(self._driver, code) is not None
+        """Whether the app has to send the effect itself, as an upload or as an
+        animation, rather than one command the controller remembers."""
+        return self._driver is not None and (
+            self._effect_sequence(self._driver, code) is not None
+            or self._effect_animation(self._driver, code) is not None
+        )
 
     def active_driver_id(self) -> str:
         """The id of the driver currently bound to the connection ('' if none),
@@ -737,18 +848,50 @@ class BleController(QObject):
         except DRIVER_CAPABILITY_ERRORS:
             return True
 
+    def has_white_channel(self) -> bool:
+        """Whether the connected strip said it has a white LED of its own."""
+        return bool(self._driver is not None and self._driver.has_white_channel())
+
+    def white_mixes_with_color(self) -> bool:
+        return bool(self._driver is not None and self._driver.white_mixes_with_color())
+
+    def set_white(self, level_percent: int) -> None:
+        """Light the strip's own white LED, 0-100 % (scaled by brightness)."""
+        self._fade_seq = getattr(self, "_fade_seq", 0) + 1
+        self._last_white = clamp(level_percent, 0, 100)
+        self._desired_power_on = True
+        self._submit(self._set_white(self._last_white))
+
+    def driver_is_experimental(self) -> bool:
+        """Whether the connected strip is driven from protocol notes alone."""
+        return bool(getattr(self._driver, "experimental", False))
+
+    def driver_is_experimental_for_address(self, address: str) -> bool:
+        return bool(getattr(self._driver_for_address(address), "experimental", False))
+
     def effect_presets(self):
         if self._driver is not None and self._driver.effects:
             return self._driver.effects
         return EFFECTS
 
+    @staticmethod
+    def _connection_is_open(client) -> bool:
+        try:
+            return bool(client is not None and client.is_connected)
+        except (OSError, BleakError):
+            # WinRT can dispose the session before the disconnect callback runs.
+            return False
+
     def diagnostics_snapshot(self) -> dict:
+        client = self._client
         driver = self._driver
         device = self._device
         selected = self._write_characteristic
         candidates = self._write_characteristics or ([selected] if selected is not None else [])
+        mirrors = tuple(getattr(self, "_mirror_connections", None) or ())
+        connected = self._connection_is_open(client)
         return {
-            "connected": bool(self._client is not None and self._client.is_connected),
+            "connected": connected,
             "device": {
                 "name": (device.name or "").strip() if device is not None else "",
                 "address": device.address if device is not None else "",
@@ -780,7 +923,7 @@ class BleController(QObject):
                     "role": "primary",
                     "name": (device.name or "").strip() if device is not None else "",
                     "address": device.address if device is not None else "",
-                    "connected": bool(self._client is not None and self._client.is_connected),
+                    "connected": connected,
                 }
             ]
             + [
@@ -788,11 +931,9 @@ class BleController(QObject):
                     "role": "extra",
                     "name": (conn.device.name or "").strip() if conn.device is not None else "",
                     "address": conn.address,
-                    "connected": bool(conn.client is not None and conn.client.is_connected),
+                    "connected": self._connection_is_open(conn.client),
                 }
-                # getattr: the snapshot is also built from partially
-                # constructed controllers (diagnostics on a failed connect).
-                for conn in (getattr(self, "_mirror_connections", None) or [])
+                for conn in mirrors
             ],
             "history": {
                 "last_error": getattr(self, "_last_ble_error", ""),
@@ -980,6 +1121,7 @@ class BleController(QObject):
                         "rssi_samples": observed.rssi_samples,
                         "driver": driver.display_name,
                         "supported": True,
+                        "experimental": driver.experimental_for_scan(name),
                     }
                 )
             elif known is not None or is_possible_controller(record):
@@ -1052,12 +1194,21 @@ class BleController(QObject):
                 )
             await self._fan_out(lambda d: d.brightness_payloads(self._last_brightness))
             await asyncio.sleep(0.08)
+            if self.has_zone_output():
+                await self._write_current_zones(self._zone_output[1])
+                return
             if self.active_effect_uses_sequence():
                 code = self._current_effect_code
                 await self._set_effect(code)
                 await self._fan_out(
                     lambda d: d.color_payloads(self._last_red, self._last_green, self._last_blue)
                     if self._effect_sequence(d, code) is None else None
+                )
+                return
+            self._zone_output = None
+            if self._white_on_its_own(driver):
+                await self._write_white_back(
+                    driver, localization_manager.status_ble_event("white_set", value=self._last_white)
                 )
                 return
             await self._write_many(
@@ -1070,6 +1221,9 @@ class BleController(QObject):
                 ),
             )
             await self._fan_out(lambda d: d.color_payloads(self._last_red, self._last_green, self._last_blue))
+            if getattr(self, "_last_white", 0) and self._white_kind_of(driver)[1] and not self._current_effect_code:
+                # A fresh link's driver no longer knows the white beside the colour.
+                await self._write_many(driver.white_payloads(self._last_white), "", quiet=True)
 
     async def _set_color(self, red: int, green: int, blue: int) -> None:
         driver = self._require_driver()
@@ -1077,15 +1231,68 @@ class BleController(QObject):
             driver.color_payloads(red, green, blue),
             localization_manager.status_ble_event("color_set", red=red, green=green, blue=blue),
         )
+        self._note_white_after_color(driver)
+        self._zone_output = None
         if self.active_effect_uses_sequence():
             self._current_effect_code = 0
         await self._fan_out(lambda d: d.color_payloads(red, green, blue))
+
+    @staticmethod
+    def _white_kind_of(driver) -> tuple[bool, bool]:
+        """(has a white LED, which mixes with the colour); no for a driver that
+        cannot say."""
+        try:
+            return bool(driver.has_white_channel()), bool(driver.white_mixes_with_color())
+        except DRIVER_CAPABILITY_ERRORS:
+            return False, False
+
+    def _white_on_its_own(self, driver) -> bool:
+        """The strip shows its white LED instead of a colour, and it is lit."""
+        has_white, mixes = self._white_kind_of(driver)
+        return bool(getattr(self, "_last_white", 0)) and has_white and not mixes and not self._current_effect_code
+
+    async def _write_white_back(self, driver, description: str) -> None:
+        """Light the white again as it was: after power-on, a reconnect, or a
+        brightness change on a strip that dims the white only with a new command."""
+        await self._write_many(driver.white_payloads(self._last_white), description)
+        grey = round(self._last_white * 255 / 100)
+        await self._fan_out(
+            lambda d: d.white_payloads(self._last_white) or d.color_payloads(grey, grey, grey)
+        )
+
+    def _colour_ends_white(self) -> None:
+        # Before the brightness step of a colour change, or that step would
+        # light the white once more on its way out.
+        driver = getattr(self, "_driver", None)
+        if driver is not None:
+            self._note_white_after_color(driver)
+
+    def _note_white_after_color(self, driver) -> None:
+        # On a strip that shows its colour or its white, a colour ends the white.
+        has_white, mixes = self._white_kind_of(driver)
+        if has_white and not mixes:
+            self._last_white = 0
+
+    async def _set_white(self, level: int) -> None:
+        driver = self._require_driver()
+        payloads = driver.white_payloads(level)
+        if not payloads:
+            return
+        self._effect_animation_seq = getattr(self, "_effect_animation_seq", 0) + 1
+        self._current_effect_code = 0
+        await self._write_many(payloads, localization_manager.status_ble_event("white_set", value=level))
+        self._zone_output = None
+        # A strip in the group without a white LED gets the nearest it can show.
+        grey = round(level * 255 / 100)
+        await self._fan_out(lambda d: d.white_payloads(level) or d.color_payloads(grey, grey, grey))
 
     async def _set_color_stream(self, red: int, green: int, blue: int) -> None:
         # Live frames (screen sync, music, DIY, fades): exempt from pacing — they
         # already self-throttle by dropping frames when a write is in flight.
         driver = self._require_driver()
         await self._write_many(driver.color_payloads(red, green, blue), "", quiet=True, stream=True)
+        self._note_white_after_color(driver)
+        self._zone_output = None
         if self.active_effect_uses_sequence():
             self._current_effect_code = 0
         await self._fan_out(lambda d: d.color_payloads(red, green, blue), stream=True)
@@ -1107,6 +1314,7 @@ class BleController(QObject):
         wrote_primary = False
         wrote_mirror = False
         if self._primary_writable(plan):
+            self._effect_animation_seq = getattr(self, "_effect_animation_seq", 0) + 1
             await self._write_many(self._require_driver().color_payloads(red, green, blue), "", quiet=True)
             wrote_primary = True
         for conn in self._targeted_mirrors(plan):
@@ -1117,6 +1325,7 @@ class BleController(QObject):
         # the command was aimed, not that anything got there.
         if plan["sync_primary"] and wrote_primary:
             self._last_red, self._last_green, self._last_blue = red, green, blue
+            self._zone_output = None
             if self.active_effect_uses_sequence():
                 self._current_effect_code = 0
         return None if wrote_primary or wrote_mirror else NO_TARGET
@@ -1127,6 +1336,7 @@ class BleController(QObject):
         wrote_primary = False
         wrote_mirror = False
         if self._primary_writable(plan):
+            self._effect_animation_seq = getattr(self, "_effect_animation_seq", 0) + 1
             await self._write_many(self._require_driver().power_payloads(enabled), "", quiet=True)
             wrote_primary = True
         for conn in self._targeted_mirrors(plan):
@@ -1171,7 +1381,13 @@ class BleController(QObject):
         if self._primary_writable(plan):
             driver = self._require_driver()
             sequence = self._effect_sequence(driver, code)
-            if sequence is not None:
+            animation = self._effect_animation(driver, code)
+            self._effect_animation_seq = getattr(self, "_effect_animation_seq", 0) + 1
+            if animation is not None:
+                if plan["sync_primary"]:
+                    self._start_effect_animation(animation, code)
+                    wrote_primary = True
+            elif sequence is not None:
                 await self._write_effect_sequence(sequence, code)
                 wrote_primary = True
             elif (payload := build(driver)) is not None:
@@ -1207,6 +1423,10 @@ class BleController(QObject):
                 or d.color_payloads(self._last_red, self._last_green, self._last_blue)
             )
             return
+        if self._white_on_its_own(driver):
+            # Dimming a strip that shows its white must not put the colour back.
+            await self._write_white_back(driver, localization_manager.status_ble_event("brightness_set", value=value))
+            return
         await self._write_many(
             driver.color_payloads(self._last_red, self._last_green, self._last_blue),
             localization_manager.status_ble_event(
@@ -1220,6 +1440,7 @@ class BleController(QObject):
 
     async def _set_static_color(self, red: int, green: int, blue: int, brightness: int) -> None:
         self._current_effect_code = 0
+        self._colour_ends_white()
         try:
             await self._set_brightness(brightness)
             await asyncio.sleep(0.05)
@@ -1243,6 +1464,7 @@ class BleController(QObject):
         rate paces the fade; mirrors follow the per-frame colour writes.
         """
         self._current_effect_code = 0
+        self._colour_ends_white()
         fade_brightness = start_brightness != end_brightness
         if not fade_brightness:
             # Brightness isn't changing — set it once, then fade only the colour.
@@ -1280,6 +1502,11 @@ class BleController(QObject):
         build = getattr(driver, "effect_sequence", None)
         return build(code) if build is not None else None
 
+    @staticmethod
+    def _effect_animation(driver: LedBleDriver, code: int):
+        build = getattr(driver, "effect_animation", None)
+        return build(code) if build is not None else None
+
     async def _write_effect_sequence(
         self, sequence: EffectSequence, code: int, *, conn: DeviceConnection | None = None,
     ) -> None:
@@ -1305,9 +1532,13 @@ class BleController(QObject):
                 raise error
             await asyncio.sleep(sequence.interval_seconds)
         check_connection()
+        if conn is None:
+            self._zone_output = None
         self.status_changed.emit(localization_manager.status_ble_event("effect_sent", code=f"{code:02X}"))
 
     async def _set_effect(self, code: int) -> None:
+        # Whatever effect comes next, an animation the app was playing ends.
+        self._effect_animation_seq = getattr(self, "_effect_animation_seq", 0) + 1
         if code == 0:
             if self.active_effect_uses_sequence():
                 await self._set_color(self._last_red, self._last_green, self._last_blue)
@@ -1315,6 +1546,10 @@ class BleController(QObject):
             self.status_changed.emit(localization_manager.status_ble_event("static_color_mode"))
             return
         driver = self._require_driver()
+        animation = self._effect_animation(driver, code)
+        if animation is not None:
+            self._start_effect_animation(animation, code)
+            return
         sequence = self._effect_sequence(driver, code)
         if sequence is not None:
             await self._write_effect_sequence(sequence, code)
@@ -1331,6 +1566,7 @@ class BleController(QObject):
         if payload is None:
             raise RuntimeError("Built-in effects are not supported by this controller yet.")
         await self._write(payload, localization_manager.status_ble_event("effect_applied", code=f"{code:02X}"))
+        self._note_white_after_color(driver)
         # Mirror the same effect code (best-effort; identical controllers match).
         await self._fan_out(lambda d: d.effect_payload(code))
         # Some BLEDOM clones ignore the first effect command when switching from
@@ -1345,7 +1581,7 @@ class BleController(QObject):
 
     async def _set_effect_with_speed(self, code: int, speed: int) -> None:
         driver = self._require_driver()
-        if code == 0 or self._effect_sequence(driver, code) is not None:
+        if code == 0 or self.effect_uses_sequence(code):
             await self._set_effect(code)
             return
         combined_builder = getattr(driver, "effect_payload_with_speed", None)
@@ -1354,12 +1590,56 @@ class BleController(QObject):
         if combined_payload is not None and combined_payload != default_payload:
             await self._write(combined_payload, localization_manager.status_ble_event("effect_applied", code=f"{code:02X}"))
             self._current_effect_code = int(code)
+            self._note_white_after_color(driver)
             return
         await self._set_effect(code)
         await asyncio.sleep(0.04)
         payload = driver.speed_payload(speed)
         if payload is not None:
             await self._write(payload, localization_manager.status_ble_event("effect_speed_set", value=speed))
+
+    def _start_effect_animation(self, animation, code: int) -> None:
+        """Play ``animation`` on the main strip and every strip with it.
+
+        It runs until anything else is asked of the strip: a colour, another
+        effect, a stream, power. Brightness is left to change on top of it.
+        """
+        self._current_effect_code = int(code)
+        self._zone_output = None
+        seq = self._effect_animation_seq
+        fade_seq = getattr(self, "_fade_seq", 0)
+        self._effect_animation_task = asyncio.get_running_loop().create_task(
+            self._play_effect_animation(animation, seq, fade_seq)
+        )
+        self.status_changed.emit(localization_manager.status_ble_event("effect_sent", code=f"{code:02X}"))
+
+    def _effect_animation_current(self, seq: int, fade_seq: int) -> bool:
+        return (
+            not self._shutdown_started
+            and getattr(self, "_effect_animation_seq", 0) == seq
+            and getattr(self, "_fade_seq", 0) == fade_seq
+        )
+
+    async def _play_effect_animation(self, animation, seq: int, fade_seq: int) -> None:
+        started = time.monotonic()
+        while self._effect_animation_current(seq, fade_seq):
+            red, green, blue = animation.color_at(time.monotonic() - started)
+            async with self._operation_lock:
+                # Rechecked under the lock: the command that held it may be
+                # the one that ended this animation.
+                if not self._effect_animation_current(seq, fade_seq):
+                    return
+                if self._client is not None and getattr(self._client, "is_connected", False):
+                    try:
+                        await self._write_many(self._require_driver().color_payloads(red, green, blue), "",
+                                               quiet=True, stream=True)
+                        await self._fan_out(lambda d, rgb=(red, green, blue): d.color_payloads(*rgb), stream=True)
+                    except BLE_OPERATION_ERRORS + DRIVER_CAPABILITY_ERRORS:
+                        # A lost link is the reconnect's business; it puts the
+                        # effect back, which starts a fresh animation.
+                        pass
+                    self._last_red, self._last_green, self._last_blue = red, green, blue
+            await asyncio.sleep(animation.interval_seconds)
 
     async def _set_effect_speed(self, value: int) -> None:
         driver = self._require_driver()
@@ -1435,6 +1715,11 @@ class BleController(QObject):
                     best = candidates[0]
                     self.protocol_candidate_found.emit(address, best.driver_id, best.display_name)
             raise ProtocolCompatibilityError(localization_manager.t("error.controller_unsupported"))
+        # Its own driver for this link: a second strip of the same kind in the
+        # group must not reset, or reconfigure, the one already connected.
+        fresh = getattr(driver, "fresh", None)
+        if callable(fresh):
+            driver = fresh()
         driver.reset_runtime_state()
         if hasattr(driver, "configure_for_device"):
             driver.configure_for_device(name)
@@ -1488,6 +1773,9 @@ class BleController(QObject):
                 pass
             return
         self._mirror_connections.append(conn)
+        self._note_link_activity(conn.client)
+        self._ensure_keepalive()
+        await self._repaint_zones_for_group()
         self.status_changed.emit(
             localization_manager.status_ble_event(
                 "mirror_added",
@@ -1497,6 +1785,23 @@ class BleController(QObject):
         )
         self.mirrors_changed.emit(self.mirror_addresses())
         await self._sync_mirror(conn)
+
+    async def _repaint_zones_for_group(self) -> None:
+        """A group shows one colour. Halves left on the main strip would not match
+        the strip that just joined it, which is given the app's current colour."""
+        saved = getattr(self, "_zone_output", None)
+        if saved is None:
+            return
+        self._zone_output = None
+        if saved[0] != self._primary_address() or self._driver is None:
+            return
+        try:
+            await self._write_many(
+                self._driver.color_payloads(self._last_red, self._last_green, self._last_blue), "", quiet=True
+            )
+        except BLE_OPERATION_ERRORS:
+            # The group is already formed; the next colour command repaints it.
+            pass
 
     async def _remove_mirror(self, address: str) -> None:
         conn = next((c for c in self._mirror_connections if c.address == address), None)
@@ -1702,6 +2007,8 @@ class BleController(QObject):
         # Fresh link: start timing this session and forget the old write pacing.
         self._session_started_at = time.monotonic()
         self._pacer.reset()
+        self._note_link_activity(connection.client)
+        self._ensure_keepalive()
         self.connected_changed.emit(True, address)
         self.status_changed.emit(
             localization_manager.status_ble_event(
@@ -1709,6 +2016,8 @@ class BleController(QObject):
                 driver=connection.driver.display_name,
             )
         )
+        if getattr(connection.driver, "experimental", False):
+            self.status_changed.emit(localization_manager.status_ble_event("experimental_driver"))
         self.status_changed.emit(
             localization_manager.status_ble_event(
                 "connected_via",
@@ -1719,8 +2028,23 @@ class BleController(QObject):
         if self._write_characteristics:
             uuids = ", ".join(str(item.uuid) for item in self._write_characteristics)
             self.status_changed.emit(localization_manager.status_ble_event("candidate_characteristics", uuids=uuids))
+        await self._greet(connection, from_reconnect=from_reconnect)
+        # Still under the command lock, so nothing the user asks for meanwhile
+        # can go out between the questions and be taken for the answer. After a
+        # reconnect the app puts its own state back instead of taking the strip's,
+        # but still asks: the answer also says what the strip has (a white LED).
+        if await self._listen_for_state(connection.client):
+            state = await self._query_device_state()
+            if state is not None and not from_reconnect:
+                self._adopt_device_state(state)
+        self.white_channel_changed.emit(self.has_white_channel())
+        # A controller that has just answered may now be asked while idle too.
+        self._ensure_keepalive()
 
     async def _disconnect(self, *, cancel_reconnect: bool = True) -> None:
+        # An animation belongs to the strip it was started on: the next strip
+        # connected, maybe of another kind, must not inherit it.
+        self._effect_animation_seq = getattr(self, "_effect_animation_seq", 0) + 1
         if cancel_reconnect:
             self._cancel_reconnect()
         await self._disconnect_all_mirrors()
@@ -1732,6 +2056,170 @@ class BleController(QObject):
                 self._clear_connection_state()
                 self.connected_changed.emit(False, "")
                 self.status_changed.emit(localization_manager.status_ble_event("disconnected"))
+
+    async def _greet(self, connection, *, from_reconnect: bool) -> None:
+        """Send what the controller needs to hear before it takes commands."""
+        greeting = connection.driver.greeting()
+        if greeting is None:
+            return
+        for frame in greeting.frames:
+            if await self._write_to_characteristic(connection.write_characteristic, frame) is not None:
+                return
+            await asyncio.sleep(greeting.interval_seconds)
+        if connection.driver.greeting_switches_off and not from_reconnect:
+            # Say so rather than show a strip as lit that the greeting put out.
+            self._adopt_device_state(DeviceState(power=False))
+
+    # -- Reading the state back --------------------------------------------
+
+    async def _listen_for_state(self, client) -> bool:
+        """Subscribe to the characteristic the primary strip answers on."""
+        driver = self._driver
+        if driver is None or not driver.state_notify_uuids:
+            return False
+        wanted = {uuid.lower() for uuid in driver.state_notify_uuids}
+        for service in getattr(client, "services", None) or ():
+            for characteristic in service.characteristics:
+                if str(characteristic.uuid).lower() not in wanted:
+                    continue
+                if not {"notify", "indicate"} & {prop.lower() for prop in characteristic.properties}:
+                    continue
+                try:
+                    await client.start_notify(
+                        characteristic, lambda _sender, data, link=client: self._on_state_frame(link, data)
+                    )
+                except BLE_OPERATION_ERRORS as exc:
+                    self._record_ble_history("state_listen_failed", error=self._exception_message(exc))
+                    return False
+                return True
+        return False
+
+    def _on_state_frame(self, client, data) -> None:
+        driver = self._driver
+        if client is not self._client or driver is None:
+            return
+        reading = self._state_reading
+        if reading is not None:
+            state = driver.read_state(bytes(data), reading.state)
+            if state is not None:
+                reading.state = state
+                if driver.state_complete(state):
+                    reading.done.set()
+            return
+        # Unasked for: the answer to the question an idle link is kept with.
+        state = driver.read_state(bytes(data), DeviceState())
+        if state is None or self._poll_generation != self._command_generation:
+            return
+        if self._state_differs(state) and not self._state_refresh_pending and not self._shutdown_started:
+            self._state_refresh_pending = True
+            self._submit(self._refresh_device_state())
+
+    async def _refresh_device_state(self) -> None:
+        try:
+            state = await self._query_device_state()
+            if state is not None:
+                self._adopt_device_state(state)
+        finally:
+            self._state_refresh_pending = False
+
+    async def _query_device_state(self) -> DeviceState | None:
+        """Ask the primary strip what it shows. Runs as a command, under the
+        command lock, so no other command can be written in between."""
+        driver, client, characteristic = self._driver, self._client, self._write_characteristic
+        if driver is None or client is None or characteristic is None:
+            return None
+        questions = driver.state_query_payloads()
+        if not questions:
+            return None
+        reading = _StateReading()
+        self._state_reading = reading
+        generation = self._command_generation
+        try:
+            for question in questions:
+                if await self._write_to_characteristic(characteristic, question) is not None:
+                    return None
+                await asyncio.sleep(STATE_QUERY_GAP_SECONDS)
+            try:
+                await asyncio.wait_for(reading.done.wait(), STATE_READ_TIMEOUT_SECONDS)
+            except TimeoutError:
+                pass  # what did arrive is still true
+        finally:
+            self._state_reading = None
+        if client is not self._client or self._command_generation != generation:
+            return None
+        return None if reading.state == DeviceState() else reading.state
+
+    def _playing_itself(self) -> bool:
+        """An effect the app plays colour by colour: the strip calls it a colour."""
+        return self._effect_animation(self._driver, self._current_effect_code) is not None
+
+    def _state_differs(self, state: DeviceState) -> bool:
+        if state.power is not None and state.power != self._desired_power_on:
+            return True
+        if state.brightness is not None and state.brightness != self._last_brightness:
+            return True
+        if state.effect_code is not None and state.effect_code != self._current_effect_code:
+            return not (state.effect_code == 0 and self._playing_itself())
+        if state.white is not None and self._driver.has_white_channel():
+            sent = round(getattr(self, "_last_white", 0) * 255 / 100 * self._last_brightness / 100)
+            if abs(int(state.white) - sent) > STATE_COLOR_TOLERANCE:
+                return True
+        if state.rgb is not None and state.effect_code == 0:
+            sent = self._driver.shown_color((self._last_red, self._last_green, self._last_blue))
+            return not self._same_color(state.rgb, sent)
+        return False
+
+    @staticmethod
+    def _same_color(first, second) -> bool:
+        return all(abs(int(a) - int(b)) <= STATE_COLOR_TOLERANCE for a, b in zip(first, second, strict=True))
+
+    def _adopt_device_state(self, state: DeviceState) -> None:
+        """Make what the strip said the app's own idea of it, and tell the window."""
+        driver = self._driver
+        if driver is None:
+            return
+        # A colour means something only while the strip shows colour.
+        rgb = state.rgb if state.effect_code == 0 else None
+        brightness = state.brightness
+        if rgb is not None and brightness is None:
+            # Read back already dimmed: the app's colour if that is what it sent,
+            # otherwise a colour the strip got elsewhere, at full brightness.
+            sent = (self._last_red, self._last_green, self._last_blue)
+            if self._same_color(rgb, driver.shown_color(sent)):
+                rgb = sent
+            else:
+                brightness = 100
+        if state.power is not None:
+            self._desired_power_on = state.power
+        if brightness is not None:
+            brightness = max(driver.minimum_brightness_percent, min(100, int(brightness)))
+            self._last_brightness = brightness
+            driver.remember_brightness(brightness)
+        if rgb is not None:
+            self._last_red, self._last_green, self._last_blue = (int(channel) for channel in rgb)
+        white = None
+        if state.white is not None and driver.has_white_channel():
+            # Read back already dimmed, like the colour.
+            scale = (brightness or self._last_brightness or 100) / 100
+            white = max(0, min(100, round(int(state.white) * 100 / 255 / scale))) if scale else 0
+            self._last_white = white
+        effect = state.effect_code
+        if effect == 0 and self._playing_itself():
+            effect = None  # still the app's own effect, not a plain colour
+        elif effect is not None and effect != 0 and not self.supports_effect_code(effect):
+            effect = None
+        if effect is not None:
+            self._current_effect_code = effect
+        understood = DeviceState(
+            power=state.power,
+            brightness=brightness,
+            rgb=rgb,
+            effect_code=effect,
+            white=white,
+            segment_colors=state.segment_colors,
+        )
+        self._record_ble_history("state_read", state=repr(understood))
+        self.device_state_read.emit(understood)
 
     def _close_session(self, *, manual: bool) -> None:
         """Record how long the link lasted and why it ended. The duration feeds
@@ -1980,9 +2468,87 @@ class BleController(QObject):
                 target.write_gatt_char(characteristic, payload, response=response),
                 timeout=WRITE_TIMEOUT_SECONDS,
             )
+            self._note_link_activity(target)
+            self._note_primary_write(target, payload)
             return None
         except BLE_OPERATION_ERRORS as exc:
             return exc
+
+    def _note_primary_write(self, client, payload: bytes) -> None:
+        driver = getattr(self, "_driver", None)
+        if driver is None or client is not getattr(self, "_client", None):
+            return
+        if driver.is_state_query(payload):
+            self._poll_generation = getattr(self, "_command_generation", 0)
+        else:
+            self._command_generation = getattr(self, "_command_generation", 0) + 1
+
+    def _note_link_activity(self, client) -> None:
+        activity = getattr(self, "_link_activity", None)
+        if activity is not None:
+            activity[id(client)] = time.monotonic()
+
+    def _keepalive_links(self) -> list[tuple[object, object, bytes, float]]:
+        """(client, characteristic, packet, interval) for every live link whose
+        controller closes idle ones. The primary first, then each extra strip."""
+        candidates = [(self._client, self._write_characteristic, self._driver)]
+        candidates += [(conn.client, conn.write_characteristic, conn.driver) for conn in self._mirror_connections]
+        links = []
+        for client, characteristic, driver in candidates:
+            if client is None or characteristic is None or driver is None:
+                continue
+            interval = driver.keepalive_interval_seconds
+            payload = driver.keepalive_payload()
+            if interval and payload:
+                links.append((client, characteristic, payload, float(interval)))
+        return links
+
+    def _ensure_keepalive(self) -> None:
+        if not self._keepalive_links():
+            return
+        task = getattr(self, "_keepalive_task", None)
+        if task is None or task.done():
+            # On the loop that made the connection, which is the BLE loop.
+            self._keepalive_task = asyncio.get_running_loop().create_task(self._keep_links_alive())
+
+    async def _keep_links_alive(self) -> None:
+        """Give every idle link its controller's harmless packet before the
+        controller gives up on it. A link that is already carrying commands or a
+        stream needs nothing, so this only ever fills silence.
+
+        The packet goes through the command lock: slipped between the fragments
+        of a scene upload it would corrupt the upload. Ends by itself once no
+        link needs it; whoever connects the next one starts it again.
+        """
+        while not self._shutdown_started:
+            links = self._keepalive_links()
+            if not links:
+                self._link_activity.clear()
+                return
+            live = {id(link[0]) for link in links}
+            for key in [key for key in self._link_activity if key not in live]:
+                del self._link_activity[key]
+            now = time.monotonic()
+            for client, *_rest in links:
+                self._link_activity.setdefault(id(client), now)
+            wait = min(self._link_activity[id(client)] + interval - now for client, _c, _p, interval in links)
+            if wait > 0:
+                await asyncio.sleep(min(wait, 1.0))
+                continue
+            async with self._operation_lock:
+                # Rechecked under the lock: whatever held it may have written,
+                # dropped the link, or replaced it.
+                for client, characteristic, payload, interval in self._keepalive_links():
+                    idle = time.monotonic() - self._link_activity.get(id(client), 0.0)
+                    if idle >= interval:
+                        # A failure is left to the disconnect callback, which
+                        # knows whether this link still matters; until then it
+                        # is tried once per interval, not in a tight loop.
+                        if self._connection_is_open(client):
+                            await self._write_attempt(characteristic, payload, False, client=client)
+                        self._link_activity[id(client)] = time.monotonic()
+            # Always give the loop a turn, whatever the writes above did.
+            await asyncio.sleep(0)
 
     def _emit_write_retry(self, characteristic, payload: bytes, attempt: int, exc: Exception) -> None:
         self._record_ble_history(

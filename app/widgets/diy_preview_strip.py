@@ -7,9 +7,9 @@ from PySide6.QtWidgets import QWidget
 from app.diy_effects import (
     DiyEffect,
     color_at,
-    duration_scale,
+    playback_scale,
+    preview_stops,
     timeline_boundaries,
-    timeline_stops,
     total_duration_ms,
 )
 from app.theme import qcolor_from_token, theme_manager
@@ -26,7 +26,8 @@ class DiyPreviewStrip(QWidget):
         self._colors: list[tuple[int, int, int]] = [(40, 40, 44)]
         self._smooth = True
         self._effect: DiyEffect | None = None
-        self._wall_ms = 0.0
+        # Position on the raw timeline; see DiyEffectController._advance.
+        self._raw_ms = 0.0
         self._elapsed = QElapsedTimer()
         self._timer = QTimer(self)
         # PreciseTimer avoids Windows' ~15.6 ms coarse tick that makes a 30 fps
@@ -57,7 +58,7 @@ class DiyPreviewStrip(QWidget):
             and self.isVisible()
         )
         if animatable and not self._timer.isActive():
-            self._wall_ms = 0.0
+            self._raw_ms = 0.0
             self._elapsed.restart()
             self._timer.start()
         elif not animatable and self._timer.isActive():
@@ -72,7 +73,9 @@ class DiyPreviewStrip(QWidget):
         self._timer.stop()
 
     def _advance(self) -> None:
-        self._wall_ms += self._elapsed.restart()
+        elapsed = self._elapsed.restart()
+        if self._effect is not None:
+            self._raw_ms = (self._raw_ms + elapsed / playback_scale(self._effect)) % 1.0e8
         self.update()
 
     def _playhead(self) -> tuple[float, tuple[int, int, int]] | None:
@@ -82,13 +85,7 @@ class DiyPreviewStrip(QWidget):
         total = total_duration_ms(effect)
         if total <= 0:
             return None
-        scale = duration_scale(effect.speed)
-        scaled_total = total * scale
-        if scaled_total <= 0:
-            return None
-        pos = self._wall_ms % scaled_total
-        phase = pos / scaled_total
-        return phase, color_at(effect, pos / scale)
+        return (self._raw_ms % total) / total, color_at(effect, self._raw_ms)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -108,7 +105,7 @@ class DiyPreviewStrip(QWidget):
 
         grad = QLinearGradient(track.left(), 0.0, track.right(), 0.0)
         if self._effect is not None:
-            for position, color in timeline_stops(self._effect):
+            for position, color in preview_stops(self._effect):
                 grad.setColorAt(max(0.0, min(1.0, position)), QColor(*color))
         else:
             colors = self._colors

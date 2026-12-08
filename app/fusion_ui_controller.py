@@ -18,6 +18,8 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+from PySide6.QtCore import QObject, QTimer
+
 from app.feature_gate import can_use
 from app.fusion_coordinator import FusionCoordinator
 from app.storage import save_settings
@@ -32,6 +34,7 @@ MODES = (SCREEN, SCREEN_MUSIC)
 # again, and the button says which of the two it would start.
 LIVE = "live"
 PREVIEW = "preview_only"
+_ZONE_TEST_MAX_LEVEL = 5
 
 
 def normalize_mode(value: object) -> str:
@@ -69,6 +72,15 @@ class FusionUiController:
         # Set while a reconnected run waits for a frame captured after the
         # break. Until one arrives there is nothing honest to send.
         self._awaiting_fresh_base = False
+        self._last_zone_delivery = None
+        # The last pair taken from the screen, in strip order. Never a test pair,
+        # and kept after the run ends: it is what the manual colours start from.
+        self._last_screen_zones = None
+        self._zone_link_active = False
+        self._zone_testing = False
+        self._zone_test_timer = QTimer(host if isinstance(host, QObject) else None)
+        self._zone_test_timer.setSingleShot(True)
+        self._zone_test_timer.timeout.connect(self._finish_zone_test)
 
     def wire(self) -> None:
         """Point both sources at the coordinator, once and for good.
@@ -300,14 +312,14 @@ class FusionUiController:
 
         run = self._run_token
 
-        def sink(red: int, green: int, blue: int) -> bool:
+        def deliver(publish, show) -> bool:
             if not self._ble_allowed:
                 # A delivery with nothing at the end of it. Accepted, because
                 # the pacing and the beat's turn are the same either way — what
                 # is missing is only the radio. Nothing is counted: these are
                 # not commands, and a report listing them beside real ones would
                 # be describing a link that was never used.
-                self._show_delivered(red, green, blue)
+                show()
                 return True
             # The only route to the strip from a streaming mode. Colour only:
             # the brightness slider is the strip's own ceiling and the composed
@@ -334,9 +346,7 @@ class FusionUiController:
                 self._registering = (run, command)
                 self._held = None
             try:
-                accepted = host._ble.set_color_stream(
-                    red, green, blue, observer=lambda ok: self._note_result(run, command, ok)
-                )
+                accepted = publish(lambda ok: self._note_result(run, command, ok))
             except BaseException:
                 with self._result_lock:
                     self._registering = None
@@ -364,7 +374,32 @@ class FusionUiController:
                 # Shown only when it was actually taken. A refused write put
                 # nothing on the wall, and a preview that moved anyway would be
                 # smoother than the strip it stands for.
-                self._show_delivered(red, green, blue)
+                show()
+            return accepted
+
+        def sink(red: int, green: int, blue: int) -> bool:
+            return deliver(
+                lambda observer: host._ble.set_color_stream(red, green, blue, observer=observer),
+                lambda: self._show_delivered(red, green, blue),
+            )
+
+        def zone_sink(zones) -> bool:
+            if not host._ambient_ui.zones_active():
+                return False
+            mapped = host._ambient_ui.map_zones(zones)
+            output = host._ambient_ui.map_zones(self._zone_test_colors()) if self._zone_testing else mapped
+            accepted = deliver(
+                lambda observer: host._ble.set_screen_zones_stream(output, observer=observer),
+                lambda: host.ambient_preview.set_zone_final(output),
+            )
+            if accepted and not self._zone_testing:
+                self._last_screen_zones = mapped
+            if accepted and self._ble_allowed and not self._zone_testing:
+                first = self._last_zone_delivery is None
+                self._last_zone_delivery = mapped
+                if first:
+                    host._ambient_ui.refresh_zone_test()
+            self._zone_link_active |= accepted and self._ble_allowed
             return accepted
 
         seed = host._current_color()
@@ -374,6 +409,7 @@ class FusionUiController:
             mode=self._mode,
             initial=(seed.red(), seed.green(), seed.blue()),
             measures_a_link=target == LIVE,
+            zone_sink=zone_sink,
         )
         self._coordinator.set_beat_gain(host._music_ui.beat_strength())
         self._coordinator.set_powered(True)
@@ -388,6 +424,7 @@ class FusionUiController:
     def stop_if_running(self) -> None:
         if not self.is_running():
             return
+        self._invalidate_zones()
         self._coordinator.set_powered(False)
         self._coordinator.stop()
         self._sink = None
@@ -403,6 +440,8 @@ class FusionUiController:
         carry on exactly as before.
         """
         if self.is_running() and self._target == LIVE:
+            if not on:
+                self._invalidate_zones()
             self._coordinator.set_powered(on)
 
     # ── the strip coming and going under a live run ───────────────────
@@ -416,6 +455,7 @@ class FusionUiController:
         """
         if not self.is_running() or self._target != LIVE:
             return
+        self._invalidate_zones(restore=False)
         self._ble_allowed = False
         self._awaiting_fresh_base = False
         self._coordinator.set_measures_a_link(False)
@@ -446,6 +486,7 @@ class FusionUiController:
         if self._awaiting_fresh_base and frame.should_send and frame.output_rgb is not None:
             self._awaiting_fresh_base = False
             self._ble_allowed = True
+            self._coordinator.invalidate_zone_output()
             self._coordinator.set_measures_a_link(True)
             host = self._host
             refresh = getattr(getattr(host, "_ambient_ui", None), "refresh_status", None)
@@ -458,6 +499,56 @@ class FusionUiController:
         preview = getattr(self._host, "ambient_preview", None)
         if preview is not None:
             preview.set_final((int(red), int(green), int(blue)))
+
+    def can_test_zones(self) -> bool:
+        return (
+            self.is_running() and self._ble_allowed and self._coordinator.output_allowed()
+            and self._last_zone_delivery is not None and self._host._ambient_ui.zones_active()
+        )
+
+    def testing_zones(self) -> bool:
+        return self._zone_testing
+
+    def last_screen_zones(self):
+        return self._last_screen_zones
+
+    def _zone_test_colors(self):
+        # Keep the identification colours dim without changing hardware brightness.
+        hardware = max(1, self._host.brightness_slider.value())
+        channel = min(255, 255 * _ZONE_TEST_MAX_LEVEL // hardware)
+        return (channel, 0, 0), (0, 0, channel)
+
+    def test_zones(self) -> None:
+        if self._zone_testing:
+            self._finish_zone_test()
+        elif self.can_test_zones():
+            self._zone_testing = True
+            self._coordinator.invalidate_zone_output()
+            self._zone_test_timer.start(2200)
+            self._host._ambient_ui.refresh_zone_test()
+
+    def _finish_zone_test(self) -> None:
+        self._invalidate_zones()
+
+    def _invalidate_zones(self, *, restore: bool = True) -> None:
+        host = self._host
+        if self._zone_link_active:
+            host._ble.invalidate_screen_zones()
+            self._zone_link_active = False
+        if self._zone_testing and restore and self._ble_allowed and self._last_zone_delivery is not None:
+            host._ble.restore_screen_zones(self._last_zone_delivery)
+        self._zone_testing = False
+        self._zone_test_timer.stop()
+        self._last_zone_delivery = None
+        self._coordinator.invalidate_zone_output()
+        refresh = getattr(getattr(host, "_ambient_ui", None), "refresh_zone_test", None)
+        if refresh is not None:
+            refresh()
+
+    def zone_layout_changed(self, *, restart_capture: bool) -> None:
+        self._invalidate_zones()
+        if restart_capture and self.is_running():
+            self._coordinator.restart_sources()
 
     def _clear_delivered(self) -> None:
         preview = getattr(self._host, "ambient_preview", None)

@@ -1,5 +1,11 @@
 # LumaBLE — Home Assistant integration (no custom component needed).
 #
+# Simpler, with Pro: Settings -> MQTT · Home Assistant. Name your MQTT broker
+# (for example the Mosquitto add-on) and the strip appears in Home Assistant by
+# itself, as a light, through MQTT discovery. Nothing below is needed then.
+#
+# Without MQTT, use the Local API as follows.
+#
 # Home Assistant talks to the LumaBLE Local API over plain HTTP. Enable the API
 # in LumaBLE (Settings -> Local API), copy the token, and paste it below.
 #

@@ -70,6 +70,7 @@ PORTABLE_KEYS: tuple[str, ...] = (
 WITHHELD_KEYS: dict[str, str] = {
     "license": "licence key and activation",
     "api": "Local API token and address",
+    "mqtt": "MQTT broker address, login and password",
     "last_device_address": "the Bluetooth controller in use",
     "last_device_name": "the Bluetooth controller in use",
     "extra_device_addresses": "addresses of the other strips",

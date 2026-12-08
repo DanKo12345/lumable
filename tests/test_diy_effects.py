@@ -67,11 +67,11 @@ def test_hold_returns_step_colour() -> None:
     assert color_at(effect, 250) == BLUE    # inside blue hold
 
 
-def test_fade_midpoint_is_between_colours() -> None:
+def test_a_fade_keeps_its_light_in_the_middle() -> None:
     effect = _two_step_fade()
-    # blue step transition runs t in [100,200): midpoint at t=150 → halfway red→blue
-    mid = color_at(effect, 150)
-    assert mid == (128, 0, 128)
+    # blue step transition runs t in [100,200): midpoint at t=150 → halfway red→blue.
+    # A plain mix is a dull half-power (128, 0, 128); the fade stays a full magenta.
+    assert color_at(effect, 150) == (255, 0, 255)
 
 
 def test_loops() -> None:
@@ -102,7 +102,7 @@ def test_first_step_fades_from_last_on_loop() -> None:
         speed=50,
     )
     # at t=50, halfway through blue's fade-in from red (the last colour)
-    assert color_at(effect, 50) == (128, 0, 128)
+    assert color_at(effect, 50) == (255, 0, 255)
 
 
 def test_duration_scale_monotonic() -> None:
@@ -127,10 +127,13 @@ def test_breathe_motion_dims_then_peaks() -> None:
     effect = DiyEffect(
         steps=(DiyStep(RED, 0, 1500, motion="breathe"), DiyStep(BLUE, 0, 100)),
     )
-    dim = color_at(effect, 0)       # start of step -> breathe trough
-    peak = color_at(effect, 750)    # half a 1500ms motion cycle -> peak
-    assert dim[0] < peak[0]
+    # A breath starts at its fullest, so a cut lands on the colour itself
+    # instead of dropping to near-black, then breathes out and back.
+    peak = color_at(effect, 0)
+    dim = color_at(effect, 750)     # half a 1500ms motion cycle -> trough
     assert peak == RED              # peak returns the base colour unchanged
+    assert dim[0] < peak[0] // 4
+    assert color_at(effect, 1499)[0] > 200
     assert all(0 <= c <= 255 for c in dim)
 
 

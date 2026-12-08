@@ -19,6 +19,7 @@ from app.hotkeys import DEFAULT_HOTKEYS, parse_hotkey
 from app.license import validate_license_state
 from app.local_api.config import validate_api_settings
 from app.motion_policy import DEFAULT_MOTION_MODE, normalize_motion_mode
+from app.mqtt.protocol import validate_mqtt_settings
 from app.music_gate import GATE_DB_DEFAULT, gate_db_from_saved
 from app.scene_store import normalize_group
 from app.scenes import is_future_scene_envelope, normalize_scene, unwrap_scene, wrap_scene
@@ -259,7 +260,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "fade": True,
     "color_temperature": 4500,
     "language": "ru",
-    "ambient": {"region": "full", "saturation": 55, "smoothing": 65, "monitor": 0, "profile": "desktop"},
+    "ambient": {
+        "region": "full", "saturation": 55, "smoothing": 65, "monitor": 0, "profile": "desktop",
+        "layout": "single", "swap_sides": False,
+    },
     "fusion": {"mode": "screen"},
     "music": {
         "saturation": 60,
@@ -561,7 +565,22 @@ def validate_ambient(data: Any) -> dict[str, Any]:
         "smoothing": _coerce_int(data.get("smoothing"), int(defaults["smoothing"]), 0, 100),
         "monitor": _coerce_int(data.get("monitor"), int(defaults["monitor"]), 0, 15),
         "profile": normalize_profile_id(data.get("profile", defaults.get("profile"))),
+        "layout": "zones" if data.get("layout") == "zones" else "single",
+        "swap_sides": _coerce_bool(data.get("swap_sides"), False),
+        "zone_colors": validate_zone_colors(data.get("zone_colors")),
     }
+
+
+def validate_zone_colors(value: Any) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        return None
+    if any(not isinstance(rgb, (tuple, list)) or len(rgb) != 3 for rgb in value):
+        return None
+    first, second = value
+    return (
+        tuple(_coerce_int(channel, 0, 0, 255) for channel in first),
+        tuple(_coerce_int(channel, 0, 0, 255) for channel in second),
+    )
 
 
 def _coerce_rgb(value: Any, default: dict[str, int]) -> dict[str, int]:
@@ -649,7 +668,7 @@ def validate_hotkeys(data: Any) -> dict[str, Any]:
 
 
 def validate_diy(data: Any) -> dict[str, Any]:
-    from app.diy_effects import MAX_STEPS, MOTION_KEYS
+    from app.diy_effects import MAX_STEPS, MOTION_KEYS, clean_transition
 
     if not isinstance(data, dict):
         data = {}
@@ -674,7 +693,7 @@ def validate_diy(data: Any) -> dict[str, Any]:
             {"rgb": [255, 77, 77], "duration_ms": 1000},
             {"rgb": [91, 140, 255], "duration_ms": 1000},
         ]
-    transition = "cut" if str(data.get("transition", "smooth")) == "cut" else "smooth"
+    transition = clean_transition(data.get("transition"))
     return {
         "steps": steps,
         "transition": transition,
@@ -687,7 +706,9 @@ def validate_diy_saved(data: Any) -> list[dict[str, Any]]:
         return []
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for item in data[:8]:
+    from app.diy_effects import MAX_SAVED
+
+    for item in data[:MAX_SAVED]:
         if not isinstance(item, dict):
             continue
         name = _coerce_str(item.get("name"), "").strip()[:40]
@@ -897,6 +918,8 @@ def validate_settings(data: Any) -> dict[str, Any]:
         "scenes": validate_scenes(data.get("scenes", [])),
         "device_groups": validate_device_groups(data.get("device_groups", [])),
         "api": validate_api_settings(data.get("api", DEFAULT_SETTINGS["api"])),
+        # Broker, login (password encrypted), and this installation's node id.
+        "mqtt": validate_mqtt_settings(data.get("mqtt")),
         "quick_mode": quick_mode,
         "custom_quick_modes": custom_quick_modes,
         "updates_last_auto_check_at": _coerce_int(

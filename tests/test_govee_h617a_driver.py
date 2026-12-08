@@ -13,6 +13,8 @@ from app.ble import NO_TARGET, BleController, ConnectionLostError, DeviceConnect
 from app.ble_drivers import DRIVERS, detect_connected_driver, detect_scan_driver, probe_driver_candidates
 from app.ble_drivers.bledom import TARGET_SERVICE_UUID, BledomDriver
 from app.ble_drivers.govee_h617a import GOVEE_CONTROL_UUID, GoveeH617ADriver
+from app.ble_drivers.govee_h617a_diy import PATTERN_PRESETS
+from app.ble_drivers.govee_h617a_scenes import SCENE_RECORDINGS
 from app.ble_drivers.triones import TrionesDriver
 from app.driver_capabilities import capabilities_for
 from app.scan_observations import ScanObservations
@@ -34,11 +36,23 @@ def test_scan_detects_h617a_by_model_name(name):
     assert isinstance(detect_scan_driver(name, ()), GoveeH617ADriver)
 
 
-@pytest.mark.parametrize("name", ["", "H617A", "Govee_H617A0_1234", "Govee_H617C_1234", "Govee_H617E_1234"])
+@pytest.mark.parametrize("name", ["", "H617A", "Govee_H617A0_1234"])
 def test_other_devices_are_not_claimed_or_suggested_by_shared_govee_uuid(name):
     services = _services(_characteristic())
     assert detect_scan_driver(name, [GOVEE_CONTROL_UUID]) is None
     assert detect_connected_driver(name, services, preferred_id="govee_h617a") is None
+    assert not probe_driver_candidates(name, services)
+
+
+@pytest.mark.parametrize("name", ["Govee_H617C_1234", "Govee_H617E_1234"])
+def test_other_govee_models_go_to_the_experimental_driver_never_to_the_h617a_one(name):
+    from app.ble_drivers.govee_ble import GoveeBleDriver
+
+    services = _services(_characteristic())
+    assert isinstance(detect_scan_driver(name, [GOVEE_CONTROL_UUID]), GoveeBleDriver)
+    assert isinstance(detect_connected_driver(name, services, preferred_id="govee_h617a"), GoveeBleDriver)
+    assert not GoveeH617ADriver().matches_services(name, services)
+    # Named only by what they advertise: never offered as a guess either.
     assert not probe_driver_candidates(name, services)
 
 
@@ -78,8 +92,12 @@ def test_h617a_exposes_captured_scenes_without_claiming_segment_control():
     controller = BleController.__new__(BleController)
     controller._driver = GoveeH617ADriver()
     presets = controller.effect_presets()
-    assert len(presets) == 35
+    # Static colour, the captured scenes, the smooth rainbow, then LumaBLE's DIY patterns.
+    assert len(presets) == 1 + len(SCENE_RECORDINGS) + 1 + len(PATTERN_PRESETS)
+    assert presets[1 + len(SCENE_RECORDINGS)].key == "govee_smooth_rainbow"
     assert presets[0].key == "static_color"
+    # The scenes keep the places the Free effect limit counts from.
+    assert [preset.code for preset in presets[1:12]] == [code for code, _k, _f in SCENE_RECORDINGS[:11]]
     assert controller.supports_effect_code(0xC2)
     assert not controller.supports_effect_speed()
     assert capabilities_for(controller._driver.id) == {
@@ -87,9 +105,173 @@ def test_h617a_exposes_captured_scenes_without_claiming_segment_control():
     }
 
 
+@pytest.mark.parametrize(
+    ("rgb", "mask", "expected"),
+    [
+        ((255, 0, 0), 0x007F, "33051501ff000000000000007f000000000000a2"),
+        ((0, 0, 255), 0x7F80, "330515010000ff0000000000807f000000000022"),
+    ],
+)
+def test_segment_color_payload_sets_only_the_requested_mask(rgb, mask, expected):
+    assert GoveeH617ADriver().segment_color_payload(*rgb, mask) == bytes.fromhex(expected)
+
+
+@pytest.mark.parametrize("mask", [-1, 0, 0x8000, 0xFFFF])
+def test_segment_color_payload_rejects_out_of_range_masks(mask):
+    with pytest.raises(ValueError, match="segment mask"):
+        GoveeH617ADriver().segment_color_payload(0, 0, 0, mask)
+
+
+def test_zones_write_exactly_two_packets_and_reject_stale_or_replaced_links():
+    controller = BleController.__new__(BleController)
+    driver = controller._driver = GoveeH617ADriver()
+    controller._client = SimpleNamespace(is_connected=True)
+    client = controller._client
+    characteristic = controller._write_characteristic = _characteristic()
+    controller._mirror_connections = []
+    controller._device = SimpleNamespace(address=ADDRESS)
+    controller._screen_zone_generation = 4
+    controller._write_attempt = AsyncMock(return_value=None)
+    colors = ((255, 0, 0), (0, 0, 255))
+
+    asyncio.run(controller._write_screen_zones(colors, client, characteristic, driver, 4))
+    assert controller._write_attempt.await_args_list == [
+        call(characteristic, payload, False, client=client) for payload in driver.screen_zone_payloads(*colors)
+    ]
+    controller._write_attempt.reset_mock()
+    asyncio.run(controller._write_screen_zones(colors, client, characteristic, driver, 3))
+    controller._client = SimpleNamespace(is_connected=True)
+    asyncio.run(controller._write_screen_zones(colors, client, characteristic, driver, 4))
+    controller._write_attempt.assert_not_awaited()
+
+
+def test_manual_pair_is_restored_only_on_its_own_strip_and_solid_color_replaces_it():
+    controller = BleController.__new__(BleController)
+    driver = controller._driver = GoveeH617ADriver()
+    client = controller._client = SimpleNamespace(is_connected=True)
+    controller._device = SimpleNamespace(address=ADDRESS)
+    characteristic = controller._write_characteristic = _characteristic()
+    controller._mirror_connections = []
+    controller._last_brightness = 19
+    controller._write_attempt = AsyncMock(return_value=None)
+    controller._write_many = AsyncMock()
+    controller._fan_out = AsyncMock()
+    colors = ((230, 110, 20), (0, 80, 235))
+
+    async def scenario():
+        await controller._write_screen_zones(colors, client, characteristic, driver, None)
+        assert controller.has_zone_output()
+        controller._device = SimpleNamespace(address="AA:BB:CC:DD:EE:02")
+        assert not controller.has_zone_output()
+        controller._device = SimpleNamespace(address=ADDRESS)
+        controller._write_attempt.reset_mock()
+        await controller._set_power(True)
+        assert controller._write_attempt.await_args_list == [
+            call(characteristic, payload, False, client=client) for payload in driver.screen_zone_payloads(*colors)
+        ]
+        assert [args.args[0] for args in controller._write_many.await_args_list] == [
+            driver.power_payloads(True), driver.brightness_payloads(19)
+        ]
+        await controller._set_color(10, 20, 30)
+        assert not controller.has_zone_output()
+
+    asyncio.run(scenario())
+
+
+
+def _zone_controller():
+    controller = BleController.__new__(BleController)
+    controller._driver = GoveeH617ADriver()
+    controller._client = SimpleNamespace(is_connected=True)
+    controller._device = SimpleNamespace(address=ADDRESS)
+    controller._write_characteristic = _characteristic()
+    controller._mirror_connections = []
+    controller._screen_zone_generation = 0
+    controller._zone_output = None
+    controller._write_attempt = AsyncMock(return_value=None)
+    return controller
+
+
+def test_a_pair_cut_off_half_way_is_still_the_one_a_reconnect_restores():
+    controller = _zone_controller()
+    old, new = ((1, 2, 3), (4, 5, 6)), ((230, 110, 20), (0, 80, 235))
+    controller._zone_output = (ADDRESS, old)
+    controller._write_attempt = AsyncMock(side_effect=[None, OSError("link dropped")])
+
+    with pytest.raises(OSError):
+        asyncio.run(controller._write_current_zones(new))
+    assert controller.has_zone_output()
+    assert controller._zone_output == (ADDRESS, new)
+
+
+def test_a_manual_pair_queued_across_a_reconnect_goes_to_the_new_link():
+    controller = _zone_controller()
+    queued = []
+    controller._submit = lambda coroutine, **_kwargs: queued.append(coroutine)
+    colors = ((230, 110, 20), (0, 80, 235))
+
+    assert controller.set_manual_zone_colors(colors)
+    # Owed to the strip from the moment it was asked for, not once it got there.
+    assert controller._zone_output == (ADDRESS, colors)
+    fresh = controller._client = SimpleNamespace(is_connected=True)
+    characteristic = controller._write_characteristic = _characteristic()
+    asyncio.run(queued.pop())
+    assert controller._write_attempt.await_args_list == [
+        call(characteristic, payload, False, client=fresh)
+        for payload in controller._driver.screen_zone_payloads(*colors)
+    ]
+
+
+def test_a_streamed_pair_is_what_the_strip_keeps_showing():
+    controller = _zone_controller()
+    controller._stream_busy = False
+    controller._desired_power_on = False
+    streamed = []
+    controller._submit_stream = lambda coroutine, observer=None: not streamed.append(coroutine)
+    colors = ((200, 40, 10), (10, 40, 200))
+
+    assert controller.set_screen_zones_stream(colors)
+    assert controller._desired_power_on
+    asyncio.run(streamed.pop())
+    # Kept after the run, so brightness and a reconnect leave both halves alone.
+    assert controller.has_zone_output()
+    assert controller._zone_output == (ADDRESS, colors)
+
+
+def test_a_strip_joining_a_two_zone_strip_leaves_the_group_in_one_colour():
+    async def scenario():
+        controller = BleController()
+        try:
+            controller._driver = GoveeH617ADriver()
+            controller._client = SimpleNamespace(is_connected=True)
+            controller._device = SimpleNamespace(address=ADDRESS)
+            controller._write_characteristic = _characteristic()
+            controller._last_red, controller._last_green, controller._last_blue = 12, 34, 56
+            controller._zone_output = (ADDRESS, ((255, 0, 0), (0, 0, 255)))
+            joined = SimpleNamespace(
+                address="AA:BB:CC:DD:EE:02", client=SimpleNamespace(), device=SimpleNamespace(name="second"),
+                driver=GoveeH617ADriver(), write_characteristic=_characteristic(),
+            )
+            controller._establish_connection = AsyncMock(return_value=joined)
+            controller._sync_mirror = AsyncMock()
+            controller._write_many = AsyncMock()
+
+            await controller._add_mirror(joined.address)
+
+            assert controller._write_many.await_args.args[0] == controller._driver.color_payloads(12, 34, 56)
+            assert controller._zone_output is None
+            controller._sync_mirror.assert_awaited_once_with(joined)
+        finally:
+            controller._client = None
+            controller._mirror_connections = []
+            controller.shutdown()
+
+    asyncio.run(scenario())
+
 def test_all_captured_scenes_have_complete_frames_and_disjoint_app_codes():
     driver = GoveeH617ADriver()
-    for preset in driver.effects[1:]:
+    scene_codes = {code for code, _key, _frames in SCENE_RECORDINGS}
+    for preset in [preset for preset in driver.effects if preset.code in scene_codes]:
         sequence = driver.effect_sequence(preset.code)
         assert sequence is not None
         assert sequence.interval_seconds == 0.05
@@ -314,7 +496,7 @@ def test_real_window_lists_govee_effects_and_can_change_brightness_without_stopp
             window.brightness_slider.setValue(0)
         window._refresh_effect_names()
         assert window.brightness_slider.minimum() == window.brightness_slider.value() == 1
-        assert window.effect_combo.count() == 35
+        assert window.effect_combo.count() == 1 + len(SCENE_RECORDINGS) + 1 + len(PATTERN_PRESETS)
         assert window.effect_combo.findData(0xE1) == -1  # the existing Free effect limit still applies
         assert window.effect_combo.findData(0xCB) >= 0
         assert window._quick_mode_effect_code(QUICK_MODE_MAP["rainbow"]) == 0xCB
@@ -341,6 +523,37 @@ def test_real_window_lists_govee_effects_and_can_change_brightness_without_stopp
         backend.set_brightness(7, None)
         assert order[-3:] == ["streams stopped", ("effect", 0xCB), ("brightness", 7)]
         assert backend.status()["effect"] == {"kind": "firmware", "ref": 0xCB, "speed": None}
+    finally:
+        window._ble.shutdown()
+        window.close()
+        app.processEvents()
+
+
+def test_the_rainbow_button_plays_the_smooth_rainbow_where_the_plan_unlocks_it(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from app.ble_drivers.govee_h617a import SMOOTH_RAINBOW_CODE
+    from app.main_window import MainWindow
+    from app.quick_modes import QUICK_MODE_MAP
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        monkeypatch.setattr("app.color_controller.can_use", lambda _feature: True)
+        monkeypatch.setattr(window, "_can_use", lambda _feature: True)
+        window._ble._driver = GoveeH617ADriver()
+        window._is_connected = True
+        window._refresh_effect_names()
+        assert window._quick_mode_effect_code(QUICK_MODE_MAP["rainbow"]) == SMOOTH_RAINBOW_CODE
+
+        played = []
+        monkeypatch.setattr(window._ble, "set_effect", played.append)
+        monkeypatch.setattr(window._ble, "set_effect_with_speed", lambda code, _speed: played.append(code))
+        monkeypatch.setattr(window._ble, "set_power", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(window._ble, "set_brightness", lambda _value: None)
+        window._quick_mode_ctrl.activate("rainbow")
+        assert played == [SMOOTH_RAINBOW_CODE]
+        assert window.effect_combo.currentData() == SMOOTH_RAINBOW_CODE
     finally:
         window._ble.shutdown()
         window.close()

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,6 +36,37 @@ class EffectSequence:
     interval_seconds: float
 
 
+@dataclass(slots=True, frozen=True)
+class EffectAnimation:
+    """An effect the controller cannot run itself, so the app plays it: the
+    colour of the whole strip ``seconds`` after the start, sent every
+    ``interval_seconds`` for as long as the effect is selected."""
+
+    color_at: Callable[[float], tuple[int, int, int]]
+    interval_seconds: float
+
+
+RGB = tuple[int, int, int]
+
+
+@dataclass(slots=True, frozen=True)
+class DeviceState:
+    """What a controller says it is showing, as read back from it.
+
+    ``None`` means the controller has not said (yet). ``effect_code`` is the
+    driver's own effect code, 0 for a plain colour; it stays ``None`` when the
+    strip runs something LumaBLE has no name for. ``rgb`` is set only when the
+    whole strip shows one colour; ``segment_colors`` keeps the parts otherwise.
+    """
+
+    power: bool | None = None
+    brightness: int | None = None
+    rgb: RGB | None = None
+    effect_code: int | None = None
+    white: int | None = None
+    segment_colors: tuple[RGB | None, ...] = ()
+
+
 class LedBleDriver:
     id = "generic"
     display_name = "Generic BLE LED"
@@ -48,6 +79,75 @@ class LedBleDriver:
     known_write_uuids: frozenset[str] = frozenset()
     interesting_service_uuids: frozenset[str] = frozenset()
     effects: tuple[EffectPreset, ...] = ()
+    # Some controllers close a link that has carried nothing for a while. Those
+    # drivers name a harmless packet and how often an idle link has to carry it.
+    keepalive_interval_seconds: float | None = None
+
+    def keepalive_payload(self) -> bytes | None:
+        return None
+
+    # A driver written from published protocol notes, never run on the
+    # controller by LumaBLE. The app says so, and asks to hear how it went.
+    experimental = False
+
+    def experimental_for_scan(self, name: str) -> bool:
+        return self.experimental
+
+    def fresh(self) -> LedBleDriver:
+        """A new driver of the same kind for one connection. Drivers remember
+        things about the controller they drive (its brightness, which command
+        variant it took, which model it is), so two strips must never share one."""
+        return type(self)()
+
+    def greeting(self) -> EffectSequence | None:
+        """What some controllers need to hear right after connecting before
+        they take commands, or None."""
+        return None
+
+    # Whether the greeting leaves the strip switched off (true of MELK's).
+    greeting_switches_off = False
+
+    def effect_animation(self, code: int) -> EffectAnimation | None:
+        """The animation the app plays for effect ``code``, if it is one."""
+        return None
+
+    # Reading the state back. A driver that can names the characteristics its
+    # controller answers on, the questions to ask, and how to read an answer.
+    # The default reads nothing, and the app keeps showing what it last sent.
+    state_notify_uuids: tuple[str, ...] = ()
+
+    def state_query_payloads(self) -> list[bytes]:
+        return []
+
+    def is_state_query(self, payload: bytes) -> bool:
+        """Whether ``payload`` only asks: writing it changes nothing on the strip."""
+        return payload in self.state_query_payloads() or payload == self.keepalive_payload()
+
+    def read_state(self, frame: bytes, state: DeviceState) -> DeviceState | None:
+        """``state`` with what ``frame`` says added, or None if it says nothing."""
+        return None
+
+    def state_complete(self, state: DeviceState) -> bool:
+        """Whether every answer to ``state_query_payloads`` has arrived."""
+        return state.power is not None
+
+    # A white LED of its own. Known only once the controller has said so (see
+    # read_state); until then the app's colour temperature mixes white from RGB.
+    def has_white_channel(self) -> bool:
+        return False
+
+    def white_mixes_with_color(self) -> bool:
+        """True: the white LED adds to the colour. False: the strip shows either
+        its colour or its white, and picking one turns the other off."""
+        return False
+
+    def white_payloads(self, level_percent: int) -> list[bytes]:
+        return []
+
+    def shown_color(self, rgb: RGB) -> RGB:
+        """The colour the strip reports after being sent ``rgb``. Drivers that
+        dim by scaling the colour itself get it back scaled."""
+        return rgb
 
     def reset_runtime_state(self) -> None:
         return None

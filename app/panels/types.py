@@ -33,6 +33,8 @@ class PanelHost(Protocol):
     device_onboarding_label: QLabel
     device_status: QLabel
     device_primary_meta: QLabel
+    device_primary_experimental: QLabel
+    device_picker_experimental: QLabel
     scenes_create_heading: QLabel
     scenes_saved_heading: QLabel
     scenes_empty_label: QLabel
@@ -46,6 +48,7 @@ class PanelHost(Protocol):
     rename_device_button: LiquidButton
 
     api_card: GlassCard
+    mqtt_card: GlassCard
     api_enable_button: LiquidButton
     api_status_label: QLabel
     api_reveal_button: LiquidButton
@@ -70,6 +73,7 @@ class PanelHost(Protocol):
     green_slider: LiquidSlider
     blue_slider: LiquidSlider
     brightness_slider: LiquidSlider
+    white_slider: LiquidSlider
     red_value: ValueChip
     green_value: ValueChip
     blue_value: ValueChip

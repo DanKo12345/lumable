@@ -15,6 +15,7 @@ from .effects_panel import build_effects_section
 from .groups_panel import build_groups_section
 from .hotkeys_panel import build_hotkeys_section
 from .local_api_panel import build_local_api_section
+from .mqtt_panel import build_mqtt_section
 from .music_panel import build_music_section
 from .scenes_panel import build_scenes_section
 from .schedule_panel import build_schedule_section
@@ -37,6 +38,7 @@ __all__ = [
     "build_groups_section",
     "build_hotkeys_section",
     "build_local_api_section",
+    "build_mqtt_section",
     "build_music_section",
     "build_scenes_section",
     "build_schedule_section",

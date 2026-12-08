@@ -3,10 +3,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QPropertyAnimation, QTimer
-from PySide6.QtWidgets import QGraphicsOpacityEffect
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QLabel
 
 from app.device_view_state import DeviceViewState, describe_device
 from app.motion_policy import motion_policy
+from app.scan_choices import normalize_address
 
 if TYPE_CHECKING:
     from app.main_window import MainWindow
@@ -65,6 +66,7 @@ class DeviceStatusController:
 
         self.update_dot()
         self._render_meta(self.view())
+        self._sync_experimental_badges(connected)
         inspecting = bool(host._inspect_in_progress)
         busy = connecting or host._scan_in_progress or inspecting
         host.scan_button.setEnabled(not connected and not busy)
@@ -106,6 +108,25 @@ class DeviceStatusController:
             for label, value in view.facts
         )
         meta.setText("  ·  ".join(parts) if parts else host._tr("device.primary_empty"))
+
+    def _sync_experimental_badges(self, connected: bool) -> None:
+        host = self._window
+        selected = host._selected_device() or {}
+        experimental = bool(selected.get("experimental") and selected.get("supported", True))
+        address = normalize_address(selected.get("address"))
+        text = host._tr("device.experimental")
+        primary = host.device_primary_experimental
+        candidate = host.device_picker_experimental
+        primary.setText(text)
+        candidate.setText(text)
+        primary.setVisible(host._ble.driver_is_experimental() if connected else experimental)
+        candidate.setVisible(
+            connected and experimental
+            and address != normalize_address(host._ble.primary_address())
+            and address not in {normalize_address(item) for item in host._ble.mirror_addresses()}
+        )
+        for badge in host.mirror_list_container.findChildren(QLabel, "deviceExperimentalBadge"):
+            badge.setText(text)
 
     def _describe_connect_button(self, name: str, hint: str) -> None:
         button = self._window.connect_button

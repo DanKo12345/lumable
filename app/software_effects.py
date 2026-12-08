@@ -6,16 +6,24 @@ RGB = tuple[int, int, int]
 
 # App-driven animations stream their colour through ColorStreamEngine, so they
 # work on any controller regardless of which effects its firmware supports.
-# "rainbow" is intentionally omitted from the picker: controllers' firmware
-# already does a smooth rainbow on-device (and better). The app effects focus on
-# what firmware can't do (breathe the current colour, candle flicker, gradients).
-# render() still supports "rainbow" for any controller that lacks it in firmware.
+#
+# ``phase`` is in cycles and is NOT wrapped by the caller: it keeps growing, so
+# effects built on noise (candle, storm, twinkle, fireplace, disco) never repeat
+# themselves. Periodic effects simply take it modulo one.
 EFFECT_KEYS: tuple[str, ...] = (
-    "breathing", "heartbeat", "candle", "storm", "gradient", "lava", "aurora",
-    "ocean", "sunset", "twinkle", "strobe", "police",
+    "breathing", "duo_breathe", "heartbeat", "candle", "fireplace", "storm", "gradient", "lava",
+    "aurora", "ocean", "sunset", "rainbow", "hue_drift", "twinkle", "disco", "strobe", "police",
 )
 
-_GRADIENT_PALETTE: tuple[RGB, RGB, RGB] = ((255, 80, 70), (180, 90, 255), (60, 190, 255))
+# The speed slider maps onto this range of cycles per second.
+MIN_CYCLES_PER_SECOND = 0.05
+MAX_CYCLES_PER_SECOND = 0.7
+# Flashing effects stay at or below three flashes a second at any speed: the
+# common threshold above which flashing light can trigger seizures.
+MAX_FLASHES_PER_SECOND = 3.0
+FLASHES_PER_CYCLE = 4  # 4 x 0.7 cycles/s = 2.8 flashes/s at full speed
+
+_GRADIENT_PALETTE: tuple[RGB, ...] = ((255, 80, 70), (180, 90, 255), (60, 190, 255))
 _LAVA_PALETTE: tuple[RGB, ...] = ((190, 20, 10), (255, 95, 0), (210, 30, 120), (120, 0, 40))
 _AURORA_PALETTE: tuple[RGB, ...] = ((0, 130, 95), (0, 190, 150), (40, 95, 225), (130, 40, 205))
 _OCEAN_PALETTE: tuple[RGB, ...] = ((0, 70, 150), (0, 140, 190), (0, 200, 205), (25, 100, 210))
@@ -24,6 +32,58 @@ _SUNSET_PALETTE: tuple[RGB, ...] = ((255, 70, 20), (255, 130, 40), (235, 45, 120
 
 def _clamp8(value: float) -> int:
     return max(0, min(255, round(value)))
+
+
+# ── light ───────────────────────────────────────────────────────────────
+# A strip's PWM output is linear in the value it is sent, while the eye is not:
+# half the value looks far brighter than half as bright. Dimming therefore goes
+# through a perceptual curve.
+#
+# Colours are mixed as the LEDs mix them, linearly, but with the brightest
+# channel kept where the two ends put it. A plain mix of red and blue is a
+# half-power (128, 0, 128): a dull, dimmer violet in the middle of every
+# crossfade. Kept at full strength it is a vivid magenta, as in a hue wheel.
+_PERCEPTUAL_GAMMA = 2.2
+
+
+def dim(color: RGB, perceived: float) -> RGB:
+    """``color`` at ``perceived`` brightness (0..1, as the eye sees it)."""
+    level = max(0.0, min(1.0, perceived)) ** _PERCEPTUAL_GAMMA
+    return (_clamp8(color[0] * level), _clamp8(color[1] * level), _clamp8(color[2] * level))
+
+
+def blend(a: RGB, b: RGB, t: float) -> RGB:
+    """Crossfade from ``a`` to ``b`` without the dull dip in the middle."""
+    if t <= 0.0:
+        return a
+    if t >= 1.0:
+        return b
+    mixed = [x + (y - x) * t for x, y in zip(a, b, strict=True)]
+    peak = max(mixed)
+    target = max(a) + (max(b) - max(a)) * t
+    scale = target / peak if peak > 0 else 0.0
+    return (_clamp8(mixed[0] * scale), _clamp8(mixed[1] * scale), _clamp8(mixed[2] * scale))
+
+
+def _ease(t: float) -> float:
+    return t * t * (3.0 - 2.0 * t)
+
+
+# ── noise: deterministic, so tests and machines agree ──────────────────
+def _hash(n: float) -> float:
+    value = math.sin(n * 12.9898 + 78.233) * 43758.5453
+    return value - math.floor(value)
+
+
+def noise(t: float) -> float:
+    """Smooth value noise in [0, 1) that never repeats along ``t``."""
+    base = math.floor(t)
+    return _hash(base) + (_hash(base + 1.0) - _hash(base)) * _ease(t - base)
+
+
+def _pulse(t: float, center: float, width: float) -> float:
+    x = (t - center) / width
+    return math.exp(-x * x)
 
 
 def _hsv_to_rgb(hue: float, saturation: float, value: float) -> RGB:
@@ -45,70 +105,95 @@ def _hsv_to_rgb(hue: float, saturation: float, value: float) -> RGB:
     return (_clamp8(r * 255), _clamp8(g * 255), _clamp8(b * 255))
 
 
+def _rgb_to_hsv(color: RGB) -> tuple[float, float, float]:
+    import colorsys
+
+    return colorsys.rgb_to_hsv(color[0] / 255.0, color[1] / 255.0, color[2] / 255.0)
+
+
+# ── the effects ─────────────────────────────────────────────────────────
 def breathing(phase: float, base: RGB) -> RGB:
-    """Pulse the base colour's brightness between ~15% and 100% over one cycle."""
-    level = 0.15 + 0.85 * (0.5 - 0.5 * math.cos(phase * 2.0 * math.pi))
-    return (_clamp8(base[0] * level), _clamp8(base[1] * level), _clamp8(base[2] * level))
+    """The base colour breathes in and out, evenly as the eye sees it, with a
+    short rest at the bottom of each breath."""
+    cycle = phase % 1.0
+    swell = 0.5 - 0.5 * math.cos(cycle * 2.0 * math.pi)
+    perceived = 0.12 + 0.88 * swell ** 1.3
+    return base if cycle == 0.5 else dim(base, perceived)
+
+
+def duo_breathe(phase: float, base: RGB) -> RGB:
+    """Breathes the base colour, then its complement, alternating."""
+    cycle = phase % 1.0
+    hue, saturation, value = _rgb_to_hsv(base)
+    partner = _hsv_to_rgb(hue + 0.5, max(saturation, 0.6), max(value, 0.6))
+    color = base if cycle < 0.5 else partner
+    swell = 0.5 - 0.5 * math.cos((cycle * 2.0 % 1.0) * 2.0 * math.pi)
+    return dim(color, 0.08 + 0.92 * swell)
 
 
 def rainbow(phase: float) -> RGB:
     """Smoothly cycle the full hue wheel, fully saturated."""
-    return _hsv_to_rgb(phase, 1.0, 1.0)
+    return _hsv_to_rgb(phase % 1.0, 1.0, 1.0)
+
+
+def hue_drift(phase: float, base: RGB) -> RGB:
+    """Wanders slowly around the base colour's hue, never far from it."""
+    hue, saturation, value = _rgb_to_hsv(base)
+    offset = 0.09 * math.sin(phase * 2.0 * math.pi) + 0.04 * math.sin(phase * 2.0 * math.pi * 2.3 + 1.1)
+    return _hsv_to_rgb(hue + offset, max(saturation, 0.55), max(value, 0.5))
 
 
 def candle(phase: float, base: RGB = (255, 120, 30)) -> RGB:
-    """Warm flame flicker: layered sines wobble the brightness, hue stays warm.
+    """A flame: uneven flicker that never settles into a loop, and now and then
+    a draught that makes it gutter for a moment."""
+    t = phase * 6.0
+    flicker = 0.62 + 0.24 * (noise(t) - 0.5) * 2.0 + 0.10 * (noise(t * 3.7 + 9.0) - 0.5) * 2.0
+    draught = noise(phase * 0.9 + 40.0)
+    if draught > 0.82:
+        flicker *= 1.0 - (draught - 0.82) * 2.5
+    flicker = max(0.2, min(1.0, flicker))
+    color = blend((255, 70, 10), base, flicker)
+    return dim(color, flicker)
 
-    Deterministic (no RNG) so it's unit-testable and identical across machines.
-    """
-    flicker = (
-        0.6
-        + 0.22 * math.sin(phase * 2.0 * math.pi)
-        + 0.12 * math.sin(phase * 2.0 * math.pi * 2.7 + 1.3)
-        + 0.06 * math.sin(phase * 2.0 * math.pi * 6.1 + 0.7)
-    )
-    flicker = max(0.25, min(1.0, flicker))
-    return (_clamp8(base[0] * flicker), _clamp8(base[1] * flicker * 0.9), _clamp8(base[2] * flicker * 0.7))
+
+def fireplace(phase: float) -> RGB:
+    """Burning logs: deep red embers under brighter, slower orange flames."""
+    t = phase * 3.0
+    flame = noise(t) * 0.7 + noise(t * 2.9 + 17.0) * 0.3
+    color = blend((150, 12, 0), (255, 120, 15), flame)
+    return dim(color, 0.45 + 0.55 * flame)
 
 
 def gradient(phase: float, palette: tuple[RGB, ...] | None = None) -> RGB:
-    """Drift smoothly through a colour palette, looping back to the start."""
+    """Drift through a colour palette, easing into and out of each colour."""
     palette = palette or _GRADIENT_PALETTE
     count = len(palette)
     position = (phase % 1.0) * count
     index = int(position) % count
-    nxt = (index + 1) % count
     frac = position - int(position)
-    a, b = palette[index], palette[nxt]
-    return (
-        _clamp8(a[0] + (b[0] - a[0]) * frac),
-        _clamp8(a[1] + (b[1] - a[1]) * frac),
-        _clamp8(a[2] + (b[2] - a[2]) * frac),
-    )
+    return blend(palette[index], palette[(index + 1) % count], _ease(frac))
 
 
 def heartbeat(phase: float, base: RGB) -> RGB:
     """A double "lub-dub" pulse of the base colour, then a rest — like a pulse."""
-
-    def beat(center: float) -> float:
-        x = (phase - center) / 0.05
-        return math.exp(-x * x)
-
-    level = 0.12 + 0.88 * min(1.0, beat(0.07) + beat(0.24))
-    return (_clamp8(base[0] * level), _clamp8(base[1] * level), _clamp8(base[2] * level))
+    cycle = phase % 1.0
+    beat = min(1.0, _pulse(cycle, 0.07, 0.05) + 0.75 * _pulse(cycle, 0.24, 0.05))
+    return dim(base, 0.22 + 0.78 * beat)
 
 
 def storm(phase: float) -> RGB:
-    """Dark steel-blue sky with brief bright lightning flashes."""
-    spark = max(0.0, math.sin(phase * 2.0 * math.pi * 7.0) * math.sin(phase * 2.0 * math.pi * 13.0 + 1.0))
-    flash = spark**6  # sharpen into rare, short flashes
-    base_col = (45, 65, 105)
-    bright = (225, 232, 255)
-    level = 0.05 + 0.95 * flash
-    r = base_col[0] + (bright[0] - base_col[0]) * flash
-    g = base_col[1] + (bright[1] - base_col[1]) * flash
-    b = base_col[2] + (bright[2] - base_col[2]) * flash
-    return (_clamp8(r * level), _clamp8(g * level), _clamp8(b * level))
+    """A dark sky with drifting cloud and lightning at uneven moments: every
+    cycle has a strike, sometimes a second, never at the same place twice."""
+    sky = dim((45, 65, 120), 0.25 + 0.15 * noise(phase * 2.0))
+    flash = 0.0
+    cycle = math.floor(phase)
+    for unit in (cycle - 1, cycle, cycle + 1):
+        strike = unit + 0.1 + 0.75 * _hash(unit * 3.1)
+        flash = max(flash, _pulse(phase, strike, 0.012), 0.6 * _pulse(phase, strike + 0.05, 0.01))
+        if _hash(unit * 7.7) > 0.5:
+            second = unit + 0.1 + 0.75 * _hash(unit * 5.3 + 2.0)
+            flash = max(flash, 0.8 * _pulse(phase, second, 0.012))
+    return blend(sky, (230, 236, 255), min(1.0, flash))
 
 
 def lava(phase: float) -> RGB:
@@ -132,56 +217,52 @@ def sunset(phase: float) -> RGB:
 
 
 def twinkle(phase: float, base: RGB) -> RGB:
-    """Gentle sparkle: the base colour mostly glows dim with occasional bright flashes."""
-    spark = max(0.0, math.sin(phase * 2.0 * math.pi * 5.0) * math.sin(phase * 2.0 * math.pi * 9.0 + 0.6))
-    flash = spark**3
-    level = 0.28 + 0.72 * flash
-    return (_clamp8(base[0] * level), _clamp8(base[1] * level), _clamp8(base[2] * level))
+    """The base colour glows low, lit by sparkles at uneven moments."""
+    sparkle = 0.0
+    cycle = math.floor(phase)
+    for unit in (cycle - 1, cycle, cycle + 1):
+        for index in range(3):
+            moment = unit + _hash(unit * 4.3 + index * 1.9)
+            sparkle = max(sparkle, _pulse(phase, moment, 0.025) * (0.7 + 0.3 * _hash(unit + index * 8.1)))
+    return dim(base, 0.4 + 0.6 * sparkle)
+
+
+def disco(phase: float) -> RGB:
+    """Jumps between bright, far-apart colours, a few times each cycle."""
+    step = math.floor(phase * FLASHES_PER_CYCLE)
+    return _hsv_to_rgb(_hash(step * 2.7) * 0.999 + step * 0.381966, 1.0, 1.0)
 
 
 def strobe(phase: float, base: RGB) -> RGB:
-    """Hard party strobe: the base colour blinks on/off several times per cycle."""
-    level = 1.0 if (phase * 6.0) % 1.0 < 0.5 else 0.06
-    return (_clamp8(base[0] * level), _clamp8(base[1] * level), _clamp8(base[2] * level))
+    """Hard strobe of the base colour, held to a safe flash rate."""
+    on = (phase * FLASHES_PER_CYCLE) % 1.0 < 0.35
+    return base if on else dim(base, 0.2)
 
 
 def police(phase: float) -> RGB:
-    """Alternating red / blue siren with a quick double-flash in each half."""
-    color = (255, 0, 0) if (phase % 1.0) < 0.5 else (0, 40, 255)
-    level = 1.0 if (phase * 8.0) % 1.0 < 0.5 else 0.15
-    return (_clamp8(color[0] * level), _clamp8(color[1] * level), _clamp8(color[2] * level))
+    """Red double flash, then blue, held to a safe flash rate."""
+    cycle = phase % 1.0
+    color = (255, 0, 0) if cycle < 0.5 else (0, 40, 255)
+    on = (cycle * FLASHES_PER_CYCLE) % 1.0 < 0.4
+    return color if on else dim(color, 0.18)
 
 
 def render(effect: str, phase: float, base: RGB) -> RGB:
-    """Return the colour for ``effect`` at ``phase`` (in cycles, 0..1 loops).
+    """Return the colour for ``effect`` at ``phase`` (cycles, unbounded).
 
-    ``base`` is the current strip colour, used by effects that tint it (breathing).
+    ``base`` is the current strip colour, used by effects that tint it.
     Unknown keys fall back to the base colour.
     """
-    if effect == "breathing":
-        return breathing(phase, base)
-    if effect == "heartbeat":
-        return heartbeat(phase, base)
-    if effect == "rainbow":
-        return rainbow(phase)
-    if effect == "candle":
-        return candle(phase)
-    if effect == "storm":
-        return storm(phase)
-    if effect == "gradient":
-        return gradient(phase)
-    if effect == "lava":
-        return lava(phase)
-    if effect == "aurora":
-        return aurora(phase)
-    if effect == "ocean":
-        return ocean(phase)
-    if effect == "sunset":
-        return sunset(phase)
-    if effect == "twinkle":
-        return twinkle(phase, base)
-    if effect == "strobe":
-        return strobe(phase, base)
-    if effect == "police":
-        return police(phase)
+    with_base = {
+        "breathing": breathing, "duo_breathe": duo_breathe, "heartbeat": heartbeat, "hue_drift": hue_drift,
+        "twinkle": twinkle, "strobe": strobe,
+    }
+    if effect in with_base:
+        return with_base[effect](phase, base)
+    alone = {
+        "rainbow": rainbow, "candle": candle, "fireplace": fireplace, "storm": storm, "gradient": gradient,
+        "lava": lava, "aurora": aurora, "ocean": ocean, "sunset": sunset, "disco": disco, "police": police,
+    }
+    if effect in alone:
+        return alone[effect](phase)
     return base

@@ -89,6 +89,9 @@ def build_tooltip_stylesheet(tokens: dict[str, str]) -> str:
 
 def _base_styles(T: dict, is_dark: bool) -> str:
     pro = pro_badge_tokens(is_dark)
+    badge_text, badge_border, badge_bg = (
+        ("#f4ca78", "#8e6e3c", "#342a1b") if is_dark else ("#754609", "#c69b58", "#fff4dd")
+    )
     return f"""
         QMainWindow, #rootWidget, #bodyCanvas, #bodyScroll, QScrollArea {{
             background: transparent;
@@ -156,6 +159,15 @@ def _base_styles(T: dict, is_dark: bool) -> str:
         }}
         #deviceStripMeta {{
             color: {T["muted"]};
+            font-size: 11px;
+            font-weight: 600;
+        }}
+        QLabel#deviceExperimentalBadge {{
+            color: {badge_text};
+            background: {badge_bg};
+            border: 1px solid {badge_border};
+            border-radius: 5px;
+            padding: 1px 6px;
             font-size: 11px;
             font-weight: 600;
         }}

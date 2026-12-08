@@ -57,6 +57,7 @@ from app.local_api.controller import LocalApiController
 from app.localization import localization_manager
 from app.main_layout import build_main_layout, select_section, sync_preview_density
 from app.motion_policy import DEFAULT_MOTION_MODE, motion_policy
+from app.mqtt.controller import MqttController
 from app.music_ui_controller import MusicUiController
 from app.onboarding_controller import OnboardingController
 from app.overlay_controller import OverlayController
@@ -151,6 +152,7 @@ class MainWindow(QMainWindow):
         self._start_deferred(1400, self._apply_hotkeys)
         self._start_deferred(1600, self._update_controller.check_silent)
         self._start_deferred(1800, self._local_api.start)
+        self._start_deferred(1900, self._mqtt.start)
         # Order matters here. The migration is what switches the old App Trigger
         # watcher off, so the engine that takes over from it has to be running
         # before that happens — and the Windows tasks are reconciled last, against
@@ -250,6 +252,7 @@ class MainWindow(QMainWindow):
         self._backup_ctrl = BackupController(self)
         self._reconnect_ctrl = ReconnectController(self)
         self._local_api = LocalApiController(self)
+        self._mqtt = MqttController(self, lambda: self._local_api.backend())
         self._color_ctrl = ColorController(self)
         self._license_presenter = LicenseStatusPresenter()
         self._license_refresher = LicenseRefresher(self)
@@ -289,6 +292,11 @@ class MainWindow(QMainWindow):
         self._local_color_debounce.setSingleShot(True)
         self._local_color_debounce.setInterval(120)
         self._local_color_debounce.timeout.connect(self._apply_local_current_color)
+
+        self._white_debounce = QTimer(self)
+        self._white_debounce.setSingleShot(True)
+        self._white_debounce.setInterval(120)
+        self._white_debounce.timeout.connect(self._apply_white)
 
         # Re-resolve "auto" UI fps periodically so unplugging the laptop drops to
         # the battery-friendly rate (and plugging in restores the smooth rate).
@@ -614,6 +622,7 @@ class MainWindow(QMainWindow):
         self._automation_ui.wire()
         self._hotkey_ui.wire()
         self._local_api.wire()
+        self._mqtt.wire()
         # A PC-mode start means the strip no longer shows the applied scene.
         for scene_breaker in (
             self.ambient_toggle_button,
@@ -696,6 +705,11 @@ class MainWindow(QMainWindow):
             lambda: self._edit_slider_value(self.brightness_slider, self.brightness_value, suffix="%")
         )
         self.temperature_slider.valueChanged.connect(self._on_temperature_changed)
+        self.white_slider.valueChanged.connect(lambda v: self.white_value.setText(f"{v}%"))
+        self.white_slider.valueChanged.connect(lambda _v: self._white_debounce.start())
+        self.white_value.clicked.connect(
+            lambda: self._edit_slider_value(self.white_slider, self.white_value, suffix="%")
+        )
         self.temperature_value.clicked.connect(
             lambda: self._edit_slider_value(self.temperature_slider, self.temperature_value, suffix="K")
         )
@@ -708,6 +722,7 @@ class MainWindow(QMainWindow):
             self.blue_slider,
             self.brightness_slider,
             self.temperature_slider,
+            self.white_slider,
         ):
             slider.valueChanged.connect(self._note_manual_scene_change)
         self.effect_combo.currentIndexChanged.connect(self._note_manual_scene_change)
@@ -772,6 +787,9 @@ class MainWindow(QMainWindow):
         self._ble.status_changed.connect(self._log)
         self._ble.devices_discovered.connect(self._ble_events.populate_devices)
         self._ble.connected_changed.connect(self._ble_events.on_connected_changed)
+        self._ble.device_state_read.connect(self._reflect_device_state)
+        self._ble.white_channel_changed.connect(self._show_white_channel)
+        self._ble.connected_changed.connect(lambda connected, _address: connected or self._show_white_channel(False))
         self._ble.mirrors_changed.connect(self._ble_events.refresh_mirror_list)
         self._ble.primary_changed.connect(self._ble_events.on_primary_changed)
         self._ble.protocol_candidate_found.connect(self._offer_protocol_candidate)
@@ -901,12 +919,15 @@ class MainWindow(QMainWindow):
         self._color_ctrl.sync_speed_controls()
 
     def _pick_color(self):
+        self._open_color_picker(self._tr("dialog.pick_color"), self._current_color(), self._apply_picked_color)
+
+    def _open_color_picker(self, title, color, on_selected, on_closed=None) -> None:
         if self._color_picker_overlay is not None:
             self._color_picker_overlay.raise_()
             return
         picker = ColorPickerOverlay(
-            self._tr("dialog.pick_color"),
-            self._current_color(),
+            title,
+            color,
             {
                 "red": self._tr("slider.red"),
                 "green": self._tr("slider.green"),
@@ -920,8 +941,14 @@ class MainWindow(QMainWindow):
             self,
         )
         self._color_picker_overlay = picker
-        picker.colorSelected.connect(self._apply_picked_color)
-        picker.closed.connect(lambda: setattr(self, "_color_picker_overlay", None))
+        picker.colorSelected.connect(on_selected)
+
+        def closed():
+            self._color_picker_overlay = None
+            if on_closed is not None:
+                on_closed()
+
+        picker.closed.connect(closed)
         picker.open()
 
     def _apply_picked_color(self, color: QColor) -> None:
@@ -983,6 +1010,7 @@ class MainWindow(QMainWindow):
         if not self._is_connected:
             self._apply_local_color_state(color)
             return
+        self._white_ends_with_a_colour()
         brightness = self.brightness_slider.value()
         if bool(self._settings.get("fade", True)):
             # Big scene jumps glide; the BLE layer snaps small slider nudges.
@@ -1027,7 +1055,11 @@ class MainWindow(QMainWindow):
         self._brightness_only_pending = False
         if (
             brightness_only and not self._initializing and self._is_connected
-            and self._ble.effect_uses_sequence(int(self.effect_combo.currentData() or 0))
+            and (
+                self._ble.effect_uses_sequence(int(self.effect_combo.currentData() or 0))
+                or self._ble.has_zone_output()
+                or self._white_lit_on_its_own()
+            )
         ):
             self._ble.set_brightness(self.brightness_slider.value())
             self._sync_quick_mode_from_state()
@@ -1072,6 +1104,8 @@ class MainWindow(QMainWindow):
         """The strip has answered again. Only a run that wanted one reacts."""
         self._fusion_ui.note_link_back()
         self._ambient_ui.refresh_status()
+        # Manual colours chosen while the strip was away are still owed to it.
+        self._ambient_ui.apply_pending_zone_colors()
 
     def apply_power_to_streams(self, enabled: bool) -> None:
         """What power means for whatever is streaming, in one place.
@@ -1118,6 +1152,8 @@ class MainWindow(QMainWindow):
         self.apply_power_to_streams(enabled)
         if self._is_connected:
             self._ble.set_power(enabled)
+            if enabled:
+                self._ambient_ui.apply_pending_zone_colors()
         self._remember_power_setting(enabled)
         self._sync_aurora_accent(enabled=enabled)
         self._sync_quick_mode_from_state()
@@ -1442,6 +1478,117 @@ class MainWindow(QMainWindow):
 
             write_current_exception(context="automation_runtime_stop")
 
+    def _show_white_channel(self, available: bool) -> None:
+        """The white LED's slider, for a strip that has one, and only then."""
+        row = (self._slider_labels.get("slider.white_led"), self.white_slider, self.white_value)
+        was_shown = self.white_slider.isVisibleTo(self)
+        for widget in row:
+            if widget is not None:
+                widget.setVisible(bool(available))
+        if available and not was_shown:
+            self._log(self._tr("color.white_led_found"))
+
+    def _apply_white(self) -> None:
+        if self._initializing or not self._is_connected or not self._white_channel_kind()[0]:
+            return
+        self.stop_streams()
+        self._ble.set_white(self.white_slider.value())
+        if not self.power_button.isChecked():
+            with self._suppress_signals():
+                self.power_button.setChecked(True)
+            self._sync_power_button()
+            self._remember_power_setting(True)
+
+    def _white_channel_kind(self) -> tuple[bool, bool]:
+        """(has a white LED, which mixes with the colour) for the connected strip."""
+        has = getattr(self._ble, "has_white_channel", None)
+        mixes = getattr(self._ble, "white_mixes_with_color", None)
+        return bool(callable(has) and has()), bool(callable(mixes) and mixes())
+
+    def _white_lit_on_its_own(self) -> bool:
+        """The white LED is on, on a strip that shows it instead of the colour:
+        brightness then dims the white rather than bringing the colour back."""
+        has_white, mixes = self._white_channel_kind()
+        return has_white and not mixes and self.white_slider.value() > 0
+
+    def _white_ends_with_a_colour(self) -> None:
+        """On a strip that shows its colour or its white, a colour ends the white."""
+        has_white, mixes = self._white_channel_kind()
+        if has_white and not mixes:
+            self._white_debounce.stop()
+            with self._suppress_signals():
+                self.white_slider.setValue(0)
+            self.white_value.setText("0%")
+
+    def _reflect_device_state(self, state) -> None:
+        """Show what the strip itself said it shows, without sending it back.
+
+        The strip may have been changed with its remote or its maker's app while
+        LumaBLE was away. The controls move with their signals blocked, as for an
+        automation: they describe the strip, they do not drive it.
+        """
+        blockers = [
+            QSignalBlocker(widget)
+            for widget in (
+                self.red_slider,
+                self.green_slider,
+                self.blue_slider,
+                self.brightness_slider,
+                self.effect_combo,
+                self.power_button,
+            )
+        ]
+        if state.rgb is not None:
+            red, green, blue = state.rgb
+            self.red_slider.setValue(int(red))
+            self.green_slider.setValue(int(green))
+            self.blue_slider.setValue(int(blue))
+        if state.brightness is not None:
+            self.brightness_slider.setValue(int(state.brightness))
+        if state.effect_code is not None:
+            # A locked effect has no entry to show; the list keeps its place.
+            index = self.effect_combo.findData(int(state.effect_code))
+            if index >= 0:
+                self.effect_combo.setCurrentIndex(index)
+        if state.power is not None:
+            self.power_button.setChecked(bool(state.power))
+        if state.white is not None:
+            with self._suppress_signals():
+                self.white_slider.setValue(int(state.white))
+            self.white_value.setText(f"{int(state.white)}%")
+        del blockers
+        # The handlers that would normally do these never ran.
+        for slider, chip in (
+            (self.red_slider, self.red_value),
+            (self.green_slider, self.green_value),
+            (self.blue_slider, self.blue_value),
+        ):
+            chip.setText(str(slider.value()))
+        self.brightness_value.setText(f"{self.brightness_slider.value()}%")
+        self._update_preview()
+        self.preview.set_brightness(self.brightness_slider.value())
+        self._sync_power_button()
+        self._sync_aurora_accent()
+        self._sync_effect_preview(reset_phase=True)
+        self._sync_quick_mode_from_state()
+        if state.power is not None:
+            self._remember_power_setting(bool(state.power))
+        self._log(self._describe_device_state(state))
+
+    def _describe_device_state(self, state) -> str:
+        parts = []
+        if state.power is not None:
+            parts.append(self._tr("device.state_on") if state.power else self._tr("device.state_off"))
+        if state.brightness is not None:
+            parts.append(f"{int(state.brightness)}%")
+        if state.effect_code:
+            key = self._effect_key_by_code.get(int(state.effect_code))
+            if key:
+                parts.append(localization_manager.effect_name(key))
+        elif state.rgb is not None:
+            parts.append("#{:02X}{:02X}{:02X}".format(*state.rgb))
+        return self._tr("device.state_read", state=", ".join(parts))
+
     def _reflect_automation_state(self, state) -> None:
         """Show what an automation just did, without doing it again.
 
@@ -1544,6 +1691,7 @@ class MainWindow(QMainWindow):
             self._stop_automations()
             self._tray_controller.hide_icon()
             self._local_api.shutdown()
+            self._mqtt.shutdown()
             self._fusion_ui.shutdown()
             self._ambient_ui.shutdown()
             self._music_ui.shutdown()

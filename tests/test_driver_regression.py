@@ -76,6 +76,13 @@ def test_every_advertised_effect_can_be_built(driver) -> None:
     # The effect list is what the UI offers the user — each entry must map to a
     # real payload, or the strip silently ignores an effect we showed.
     for code in _real_effect_codes(driver):
+        animation = driver.effect_animation(code)
+        if animation is not None:
+            # Played by the app: what reaches the strip is plain colour.
+            for seconds in (0.0, 1.7, 33.3):
+                _assert_sane(_payload_list(driver.color_payloads(*animation.color_at(seconds))),
+                             f"{driver.id} effect {code} at {seconds}s")
+            continue
         sequence = driver.effect_sequence(code)
         payloads = list(sequence.frames) if sequence is not None else _payload_list(driver.effect_payload(code))
         _assert_sane(payloads, f"{driver.id} effect {code}")

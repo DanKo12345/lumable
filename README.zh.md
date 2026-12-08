@@ -8,7 +8,7 @@ LumaBLE 可以扫描附近受支持的蓝牙灯带控制器、连接设备、调
 
 作者：`dollza`
 
-版本：`0.4.5 beta`
+版本：`0.4.6 beta`
 
 可在 [Releases 页面](https://github.com/DanKo12345/lumable/releases) 下载最新的 Windows 构建。
 
@@ -36,16 +36,32 @@ LumaBLE 可以扫描附近受支持的蓝牙灯带控制器、连接设备、调
 - 安全备份场景、规则、分组和设置，不包含设备地址或密钥。
 - Pro 电源计划可通过 Windows 在 LumaBLE 关闭时运行。
 - 本地 API，可在同一网络中使用手机控制灯光。
+- Home Assistant（Pro）：灯带会通过 MQTT discovery 自动作为灯出现在 Home Assistant 中。
+- 状态回读：在支持的控制器上，LumaBLE 会显示灯带实际呈现的状态，包括用遥控器或厂商应用所做的更改。
 - 为不受支持的控制器和 BLE 问题导出诊断信息。
 - 键盘导航、减少动态效果和四种界面语言。
 
 ## 支持的控制器
 
 - BLEDOM / ELK-BLEDOM 兼容控制器。
-- Govee H617A（蓝牙）：整条灯带的颜色和亮度控制，以及 34 种内置场景。
+- Govee H617A（蓝牙）：整条灯带的颜色和亮度控制、34 种内置场景，以及 14 种由灯带自身播放的 DIY 图案。
+  支持回读其状态。
 - Magic Home / MagicLight BLE 控制器。
 - BanlanX SP61x / SP62x BLE 控制器。
 - Triones / Happy Lighting 兼容 BLE LED 控制器。
+
+### 实验性支持
+
+根据公开的协议说明编写，尚未在实际硬件上测试。LumaBLE 会将其标记为实验性；欢迎反馈哪些功能可用、哪些不可用。
+
+- ELK-BLEDOB、ELK-BLEDOM0E、ELK-BLEDDM、ELK-LAMPL、ELK-BULB、MELK、JACKYLED、XROCKER 和 LEDBLE，
+  各自使用自己的命令字节。
+- 其他通过蓝牙连接的 Govee H6xxx 灯：电源、亮度和整条灯带的颜色。
+- 回读 Triones 和 Magic Home 控制器的状态，以及报告了白光通道（RGBW 或 RGB/W）的控制器的白光 LED。
+
+### 可识别，暂不支持控制
+
+- **Zengge LEDnetWF**：可根据广播识别。这类控制器因产品不同而使用多种协议，因此 LumaBLE 暂不向其发送命令。
 
 ## Windows 安装
 

@@ -154,6 +154,10 @@ class ColorController:
             return
         code = int(data)
         host.stop_streams()
+        # On a strip that shows its colour or its white, an effect ends the white.
+        white_ends = getattr(host, "_white_ends_with_a_colour", None)
+        if callable(white_ends):
+            white_ends()
         pending_brightness = host._color_apply_debounce.isActive() and host._brightness_only_pending
         host._color_apply_debounce.stop()
         if code == 0:

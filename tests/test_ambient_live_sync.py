@@ -279,6 +279,33 @@ def test_the_reported_settings_are_the_ones_that_made_the_colour(monkeypatch) ->
     assert settings == after_run
 
 
+
+def test_a_two_zone_run_keeps_both_halves_for_the_report(monkeypatch) -> None:
+    class _SplitShot(_FakeShot):
+        def __init__(self) -> None:
+            super().__init__()
+            # BGRA rows: two red pixels, then two blue ones.
+            self.bgra = (bytes((0, 0, 230, 255)) * 2 + bytes((230, 0, 0, 255)) * 2) * 4
+
+    class _SplitSct(_FakeSct):
+        def grab(self, region):
+            super().grab(region)
+            return _SplitShot()
+
+    controller = AmbientController()
+    controller.configure(profile_id="desktop", region="full", two_zones=True)
+    _install_fake_mss(monkeypatch, lambda: _SplitSct(frames=3, stop_event=controller._stop))
+    token = controller._metrics.start(0.0)
+    controller._token = token
+    controller._run((0, 0, 0), token)
+
+    settings = controller.live_sync_settings()
+    assert settings["layout"] == "zones"
+    (left_raw, right_raw), (left, right) = settings["raw_zones"], settings["final_zones"]
+    assert left_raw[0] > left_raw[2] and right_raw[2] > right_raw[0]
+    assert left[0] > left[2] and right[2] > right[0]
+    assert settings["final_rgb"] == left
+
 def test_a_run_that_dies_before_its_first_frame_shows_no_colour(monkeypatch) -> None:
     """Otherwise the failed run wears the colour of the last one that worked,
     which is the most convincing wrong answer the report could give."""

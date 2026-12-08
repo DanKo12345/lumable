@@ -6,6 +6,7 @@ from PySide6.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnima
 from PySide6.QtWidgets import QGraphicsOpacityEffect
 
 from app.software_effect_controller import SoftwareEffectController
+from app.software_effects import MAX_CYCLES_PER_SECOND, MIN_CYCLES_PER_SECOND
 from app.storage import save_settings
 from app.widgets.animation_helpers import play_or_complete
 
@@ -169,8 +170,9 @@ class SoftwareEffectUiController:
     def _apply_options(self) -> None:
         host = self._host
         effect = str(host.software_fx_combo.currentData() or "breathing")
-        # Speed slider -> animation cycles per second (0.05 .. 0.7).
-        speed = 0.05 + (host.software_fx_speed_slider.value() / 100.0) * 0.65
+        # Speed slider -> animation cycles per second.
+        span = MAX_CYCLES_PER_SECOND - MIN_CYCLES_PER_SECOND
+        speed = MIN_CYCLES_PER_SECOND + (host.software_fx_speed_slider.value() / 100.0) * span
         self._fx.configure(effect=effect, speed=speed)
 
     def _on_options_changed(self) -> None:

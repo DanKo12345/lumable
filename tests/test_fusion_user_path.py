@@ -143,6 +143,214 @@ def _section(report: str, heading: str) -> str:
     raise AssertionError("no " + heading + " block in the report")
 
 
+def test_two_zone_row_swaps_tests_and_restores_the_same_strip(window, monkeypatch) -> None:
+    from app.ble_drivers.govee_h617a import GoveeH617ADriver
+
+    class SplitScreen(_FakeSct):
+        def grab(self, _region):
+            shot = _FakeShot()
+            shot.bgra = (bytes((25, 115, 220, 255)) * 2 + bytes((220, 92, 25, 255)) * 2) * 4
+            return shot
+
+    app = QApplication.instance()
+    pairs = []
+    restored = []
+
+    def publish(zones, observer):
+        pairs.append(zones)
+        observer(True)
+        return True
+
+    monkeypatch.setitem(sys.modules, "mss", types.SimpleNamespace(mss=SplitScreen))
+    monkeypatch.setattr(window._ble, "_driver", GoveeH617ADriver())
+    monkeypatch.setattr(window._ble, "set_screen_zones_stream", publish)
+    monkeypatch.setattr(window._ble, "restore_screen_zones", restored.append)
+    window._ambient_ui.refresh_status()
+    assert not window.ambient_layout_row.isHidden()
+    assert window.ambient_layout_segment.current_key() == "single"
+    _click_second_segment(window.ambient_layout_segment)
+    assert window._settings["ambient"]["layout"] == "zones"
+    assert not window.ambient_zone_actions.isHidden()
+    assert not window.ambient_zone_test_button.isEnabled()
+    QTest.mouseClick(window.ambient_toggle_button, Qt.LeftButton)
+    _pump(app, 4.0, until=lambda: bool(pairs))
+    assert pairs
+    left, right = pairs[-1]
+    assert left[0] > left[2] and right[2] > right[0]
+    assert not window._strip.writes
+    assert window.ambient_preview._zone_source is not None
+    assert window.ambient_preview._zone_final == pairs[-1]
+
+    before_swap = len(pairs)
+    QTest.mouseClick(window.ambient_zone_swap_button, Qt.LeftButton)
+    _pump(app, 3.0, until=lambda: len(pairs) > before_swap)
+    assert window._settings["ambient"]["swap_sides"] is True
+    assert pairs[-1][0][2] > pairs[-1][0][0]
+    assert pairs[-1][1][0] > pairs[-1][1][2]
+    previous = pairs[-1]
+    assert window.ambient_zone_test_button.isEnabled()
+    QTest.mouseClick(window.ambient_zone_test_button, Qt.LeftButton)
+    cap = min(255, 255 * 5 // max(1, window.brightness_slider.value()))
+    test_pair = ((0, 0, cap), (cap, 0, 0))
+    _pump(app, 2.0, until=lambda: pairs[-1] == test_pair)
+    assert pairs[-1] == test_pair
+    QTest.mouseClick(window.ambient_toggle_button, Qt.LeftButton)
+    assert restored == [previous]
+    assert not window.ambient_zone_test_button.isEnabled()
+    assert not window._fusion_ui.is_running()
+    _click_second_segment(window.fusion_mode_segment)
+    assert window.ambient_layout_row.isHidden()
+    assert window._settings["ambient"]["layout"] == "zones"
+
+
+def test_unsupported_strip_hides_layout_without_erasing_it(window, monkeypatch) -> None:
+    from app.ble_drivers.govee_h617a import GoveeH617ADriver
+
+    monkeypatch.setattr(window._ble, "_driver", GoveeH617ADriver())
+    window._ambient_ui.refresh_status()
+    _click_second_segment(window.ambient_layout_segment)
+    monkeypatch.setattr(window._ble, "mirror_addresses", lambda: ["second"])
+    window._ble.mirrors_changed.emit(["second"])
+    assert window.ambient_layout_row.isHidden()
+    assert not window._ambient_ui.zones_active()
+    assert window._settings["ambient"]["layout"] == "zones"
+
+
+def test_manual_picker_changes_one_half_and_returning_to_screen_resumes_capture(window, monkeypatch) -> None:
+    from PySide6.QtGui import QColor
+
+    from app.ble_drivers.govee_h617a import GoveeH617ADriver
+
+    app = QApplication.instance()
+    manual_writes = []
+    screen_writes = []
+    monkeypatch.setattr(window._ble, "_driver", GoveeH617ADriver())
+    monkeypatch.setattr(window._ble, "primary_address", lambda: "AA:BB:CC:DD:EE:FF")
+    monkeypatch.setattr(window._ble, "set_screen_zones_stream", lambda zones, observer: not screen_writes.append(zones))
+    monkeypatch.setattr(window._ble, "set_manual_zone_colors", lambda zones: not manual_writes.append(zones))
+    window._ambient_ui.refresh_status()
+    _click_second_segment(window.ambient_layout_segment)
+    QTest.mouseClick(window.ambient_toggle_button, Qt.LeftButton)
+    _pump(app, 3.0, until=lambda: bool(screen_writes))
+    assert screen_writes
+
+    _click_second_segment(window.ambient_zone_source_segment)
+    assert not window._ambient_ui.is_running()
+    assert not window._ambient_ui._ambient.is_running()
+    assert window.ambient_preview.isHidden()
+    assert not window.ambient_manual_zones.isHidden()
+    assert not window.ambient_toggle_button.isEnabled()
+    assert not manual_writes
+    first, second = window._ambient_ui._manual_zone_colors()
+
+    left, right = window.ambient_zone_color_buttons
+    QTest.keyClick(right, Qt.Key_Space)
+    picker = window._color_picker_overlay
+    assert picker is not None
+    picker.reject()
+    _pump(app, 1.0, until=lambda: window._color_picker_overlay is None)
+    assert not manual_writes
+    assert window._ambient_ui._manual_zone_colors() == (first, second)
+
+    QTest.mouseClick(left, Qt.LeftButton)
+    picker = window._color_picker_overlay
+    picker._set_color(QColor(9, 123, 247), sync_hue=True)
+    picker.accept()
+    _pump(app, 1.0, until=lambda: window._color_picker_overlay is None)
+    assert manual_writes == [((9, 123, 247), second)]
+    assert window._settings["ambient"]["zone_colors"] == manual_writes[-1]
+
+    count = len(screen_writes)
+    QTest.mouseClick(window.ambient_zone_source_segment, Qt.LeftButton, pos=QPoint(30, 18))
+    assert window._ambient_ui.is_running()
+    assert window.ambient_manual_zones.isHidden()
+    _pump(app, 3.0, until=lambda: len(screen_writes) > count)
+    assert len(screen_writes) > count
+
+
+def test_manual_edit_with_power_off_is_only_a_draft(window, monkeypatch) -> None:
+    from app.ble_drivers.govee_h617a import GoveeH617ADriver
+
+    manual_writes = []
+    power_writes = []
+    monkeypatch.setattr(window._ble, "_driver", GoveeH617ADriver())
+    monkeypatch.setattr(window._ble, "set_manual_zone_colors", lambda zones: not manual_writes.append(zones))
+    monkeypatch.setattr(window._ble, "set_power", power_writes.append)
+    window.power_button.setChecked(False)
+    window._ambient_ui.refresh_status()
+    _click_second_segment(window.ambient_layout_segment)
+    _click_second_segment(window.ambient_zone_source_segment)
+    colors = ((5, 10, 15), (32, 64, 128))
+    window._ambient_ui._commit_manual_zone_colors(colors)
+    assert not manual_writes
+    assert not power_writes
+    window.power_button.setChecked(True)
+    window._toggle_power()
+    assert power_writes == [True]
+    assert manual_writes == [colors]
+
+
+
+def test_manual_colours_chosen_while_the_strip_was_away_reach_it_when_it_returns(window, monkeypatch) -> None:
+    from app.ble_drivers.govee_h617a import GoveeH617ADriver
+
+    manual_writes = []
+    monkeypatch.setattr(window._ble, "_driver", GoveeH617ADriver())
+    monkeypatch.setattr(window._ble, "set_manual_zone_colors", lambda zones: not manual_writes.append(zones))
+    window.power_button.setChecked(True)
+    window._ambient_ui.refresh_status()
+    _click_second_segment(window.ambient_layout_segment)
+    _click_second_segment(window.ambient_zone_source_segment)
+    assert window._ambient_ui.manual_zone_mode()
+
+    window._is_connected = False
+    window.note_link_lost()
+    colors = ((5, 10, 15), (32, 64, 128))
+    window._ambient_ui._commit_manual_zone_colors(colors)
+    assert not manual_writes
+    window._is_connected = True
+    window.note_link_back()
+    assert manual_writes == [colors]
+
+
+def test_the_zone_test_colours_never_become_the_manual_colours(window, monkeypatch) -> None:
+    from app.ble_drivers.govee_h617a import GoveeH617ADriver
+
+    class SplitScreen(_FakeSct):
+        def grab(self, _region):
+            shot = _FakeShot()
+            shot.bgra = (bytes((25, 115, 220, 255)) * 2 + bytes((220, 92, 25, 255)) * 2) * 4
+            return shot
+
+    app = QApplication.instance()
+    pairs = []
+
+    def publish(zones, observer):
+        pairs.append(zones)
+        observer(True)
+        return True
+
+    monkeypatch.setitem(sys.modules, "mss", types.SimpleNamespace(mss=SplitScreen))
+    monkeypatch.setattr(window._ble, "_driver", GoveeH617ADriver())
+    monkeypatch.setattr(window._ble, "set_screen_zones_stream", publish)
+    monkeypatch.setattr(window._ble, "restore_screen_zones", lambda _zones: None)
+    window._ambient_ui.refresh_status()
+    _click_second_segment(window.ambient_layout_segment)
+    QTest.mouseClick(window.ambient_toggle_button, Qt.LeftButton)
+    _pump(app, 4.0, until=lambda: bool(pairs))
+    QTest.mouseClick(window.ambient_zone_test_button, Qt.LeftButton)
+    cap = min(255, 255 * 5 // max(1, window.brightness_slider.value()))
+    test_pair = ((cap, 0, 0), (0, 0, cap))
+    _pump(app, 2.0, until=lambda: pairs[-1] == test_pair)
+    assert pairs[-1] == test_pair
+    screen = [pair for pair in pairs if pair != test_pair][-1]
+
+    _click_second_segment(window.ambient_zone_source_segment)
+    assert window._ambient_ui.manual_zone_mode()
+    assert window._ambient_ui._manual_zone_colors() == screen
+    # Kept as they were found, so the next launch starts from the same pair.
+    assert window._settings["ambient"]["zone_colors"] == screen
+
 def test_screen_plus_music_from_the_card_to_the_strip_and_back(window) -> None:
     app = QApplication.instance()
     strip = window._strip

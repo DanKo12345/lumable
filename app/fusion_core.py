@@ -116,6 +116,7 @@ class BaseSample:
     brightness_factor: float = 1.0
     source: str = "screen"
     at: float = 0.0
+    zones: tuple[RGB, RGB] | None = None
 
 
 @dataclass(frozen=True)
@@ -197,6 +198,7 @@ class ComposedFrame:
     base_stale: bool = False
     overlay: bool = False
     base_source: str = ""
+    output_zones: tuple[RGB, RGB] | None = None
 
 
 class FusionCompositor:
@@ -421,4 +423,5 @@ class FusionCompositor:
             base_stale=False,
             overlay=overlay_weight > 0.0,
             base_source=base.source,
+            output_zones=base.zones if self._mode == "screen" and not overlay_weight else None,
         )

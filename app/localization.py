@@ -303,6 +303,10 @@ class LocalizationManager:
             return t("status.ble.effect_sent", code=str(payload.get("code", "")).strip()) + remainder
         if event == "driver_selected":
             return t("status.ble.driver_selected", driver=str(payload.get("driver", "")).strip()) + remainder
+        if event == "experimental_driver":
+            return t("status.ble.experimental_driver") + remainder
+        if event == "white_set":
+            return t("status.ble.white_set", value=val()) + remainder
         if event == "candidate_characteristics":
             return t("status.ble.candidate_characteristics", uuids=str(payload.get("uuids", "")).strip()) + remainder
         if event == "reconnect_success":

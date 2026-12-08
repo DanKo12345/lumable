@@ -10,7 +10,7 @@ avanzadas.
 
 Autor: `dollza`
 
-Versión: `0.4.5 beta`
+Versión: `0.4.6 beta`
 
 Descarga la última build para Windows desde la página de
 [Releases](https://github.com/DanKo12345/lumable/releases).
@@ -40,6 +40,9 @@ Otros idiomas:
 - Copia portátil de escenas, reglas, grupos y ajustes sin direcciones de dispositivos ni secretos.
 - Reglas Pro de encendido que pueden ejecutarse mediante Windows con LumaBLE cerrado.
 - API local para controlar las luces desde un teléfono en la misma red.
+- Home Assistant (Pro): la tira aparece en él como una luz mediante MQTT discovery.
+- Lectura del estado: en los controladores que lo permiten, LumaBLE muestra lo que la tira está
+  mostrando de verdad, incluidos los cambios hechos con su mando o con la app del fabricante.
 - Protección de instancia única: una segunda apertura trae la ventana existente al frente.
 - Exportación de diagnósticos para controladores no compatibles y problemas BLE.
 - Idiomas de interfaz: inglés, ruso, español y chino, con detección automática en el primer inicio.
@@ -47,10 +50,28 @@ Otros idiomas:
 ## Controladores compatibles
 
 - Controladores compatibles con BLEDOM / ELK-BLEDOM.
-- Govee H617A por Bluetooth: color de la tira completa, brillo y 34 escenas integradas.
+- Govee H617A por Bluetooth: color de la tira completa, brillo, 34 escenas integradas y 14 patrones
+  DIY que reproduce la propia tira. Su estado se lee de vuelta.
 - Controladores BLE Magic Home / MagicLight.
 - Controladores BLE BanlanX SP61x / SP62x.
 - Controladores BLE compatibles con Triones / Happy Lighting.
+
+### Experimental
+
+Escritos a partir de descripciones publicadas de los protocolos y todavía sin probar en el propio
+hardware. LumaBLE los marca como experimentales; cualquier informe de lo que funciona y lo que no es
+muy bienvenido.
+
+- ELK-BLEDOB, ELK-BLEDOM0E, ELK-BLEDDM, ELK-LAMPL, ELK-BULB, MELK, JACKYLED, XROCKER y LEDBLE, cada
+  uno con sus propios bytes de comando.
+- Otras luces Govee H6xxx por Bluetooth: encendido, brillo y color de la tira completa.
+- La lectura del estado de los controladores Triones y Magic Home, y el LED blanco de los que
+  informan de uno (RGBW o RGB/W).
+
+### Reconocidos, sin control todavía
+
+- **Zengge LEDnetWF**: se identifica por su anuncio. Estos controladores usan varios protocolos que
+  cambian según el producto, así que LumaBLE todavía no les envía comandos.
 
 ## Instalación en Windows
 

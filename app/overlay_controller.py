@@ -58,13 +58,15 @@ def _has_licence(settings: dict) -> bool:
     )
 
 
-def _supported_catalog_text(intro: str) -> str:
+def _supported_catalog_text(intro: str, experimental: str = "") -> str:
     """A readable bullet list of the controller families LumaBLE supports, built
     from the live driver list so it never drifts from what actually works."""
     lines = [intro] if intro else []
     for entry in supported_controllers():
         aliases = entry.get("aliases", "")
         suffix = f"  ({aliases})" if aliases else ""
+        if entry.get("experimental") and experimental:
+            suffix += f"  — {experimental}"
         lines.append(f"• {entry['name']}{suffix}")
     return "\n".join(lines)
 
@@ -115,7 +117,9 @@ class OverlayController:
             "author_title": host._tr("about.author_title"),
             "author_text": f"{APP_AUTHOR}\ngithub.com/DanKo12345",
             "supported_title": host._tr("about.supported_title"),
-            "supported_text": _supported_catalog_text(host._tr("about.supported_intro")),
+            "supported_text": _supported_catalog_text(
+                host._tr("about.supported_intro"), host._tr("device.experimental")
+            ),
             "privacy_title": host._tr("about.privacy_title"),
             "privacy_text": host._tr("about.privacy_text"),
             "components_title": host._tr("about.components_title"),

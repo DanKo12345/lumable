@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Any
 
-from PySide6.QtCore import QObject, QSignalBlocker, QTimer
+from PySide6.QtCore import QObject, QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app.device_names import device_display_name, sanitize_device_name, validate_extra_addresses
@@ -1000,7 +1000,7 @@ class BleEventHandler:
     def log(self, message: str) -> None:
         self._host._ui_feedback.log(message)
 
-    def add_selected_as_mirror(self) -> None:
+    def add_selected_as_mirror(self, *, from_scan: bool = False) -> None:
         host = self._host
         if not host._is_connected:
             return
@@ -1027,6 +1027,12 @@ class BleEventHandler:
             self.show_error(host._tr("device.mirror_pick_first"))
             return
         address = str(chosen.get("address", "")).strip()
+        if chosen.get("experimental") and (from_scan or chosen is not selected):
+            # Let the selection show its badge before the user adds this strip.
+            index = self._index_of_address(address)
+            if index >= 0:
+                host.device_combo.setCurrentIndex(index)
+            return
         self._pending_trusted_mirror = normalize_address(address)
         host._ble.add_mirror_device(address)
 
@@ -1080,7 +1086,7 @@ class BleEventHandler:
                 primary,
                 self._device_name_for_address(primary) or primary,
             )
-        self.add_selected_as_mirror()
+        self.add_selected_as_mirror(from_scan=True)
 
     def refresh_mirror_list(self, addresses: list[str]) -> None:
         host = self._host
@@ -1133,18 +1139,29 @@ class BleEventHandler:
             name = self._display_name(address, advertised)
             row = QWidget()
             row.setObjectName("deviceStripRow")
-            row_layout = QHBoxLayout(row)
+            row_layout = QVBoxLayout(row)
             row_layout.setContentsMargins(host._sz(14), host._sz(9), host._sz(12), host._sz(9))
-            row_layout.setSpacing(8)
-            info = QVBoxLayout()
-            info.setSpacing(host._sz(2))
+            row_layout.setSpacing(host._sz(2))
             label = QLabel(name)
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
             label.setObjectName("deviceStripTitle")
             state = host._tr("device.strip_connected" if connected else "device.strip_offline")
             address_label = QLabel(f"{address}  |  {state}")
             address_label.setObjectName("deviceStripMeta")
-            info.addWidget(label)
-            info.addWidget(address_label)
+            address_label.setWordWrap(True)
+            is_experimental = getattr(host._ble, "driver_is_experimental_for_address", None)
+            if connected and callable(is_experimental) and is_experimental(address):
+                heading = QHBoxLayout()
+                heading.addWidget(label)
+                badge = QLabel(host._tr("device.experimental"))
+                badge.setObjectName("deviceExperimentalBadge")
+                heading.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
+                heading.addStretch(1)
+                row_layout.addLayout(heading)
+            else:
+                row_layout.addWidget(label)
+            row_layout.addWidget(address_label)
             # Swap roles with the main strip — both links stay up. Only makes
             # sense for a strip that is actually connected.
             promote = host._button(host._tr("device.make_primary"), "ghost")
@@ -1154,10 +1171,12 @@ class BleEventHandler:
             rename.clicked.connect(lambda _checked=False, a=address: self.rename_device(a))
             remove = host._button(host._tr("device.mirror_remove"), "ghost")
             remove.clicked.connect(lambda _checked=False, a=address: self._remove_extra(a))
-            row_layout.addLayout(info, 1)
-            row_layout.addWidget(promote)
-            row_layout.addWidget(rename)
-            row_layout.addWidget(remove)
+            actions = QHBoxLayout()
+            actions.addStretch(1)
+            actions.addWidget(promote)
+            actions.addWidget(rename)
+            actions.addWidget(remove)
+            row_layout.addLayout(actions)
             layout.addWidget(row)
         container.setVisible(bool(rows))
         # Show the "how to add one" hint exactly when the list is empty.

@@ -30,6 +30,8 @@ def supported_controllers() -> list[dict[str, str]]:
                 "transport": str(getattr(driver, "transport", "BLE") or "BLE"),
                 "aliases": aliases,
                 "notes": str(getattr(driver, "protocol_notes", "") or ""),
+                # Written from protocol notes and never run on the controller.
+                "experimental": bool(getattr(driver, "experimental", False)),
             }
         )
     return catalog

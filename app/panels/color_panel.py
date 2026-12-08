@@ -39,6 +39,12 @@ def build_color_section(host: PanelHost) -> GlassCard:
     host.blue_value = host._pill("0")
     host.brightness_value = host._pill("100%")
     host.temperature_value = host._pill("4500K")
+    # The strip's own white LED, for the controllers that have one. Shown only
+    # once the strip has said so; the temperature above stays RGB-mixed.
+    host.white_slider = host._slider("white")
+    host.white_slider.setRange(0, 100)
+    host.white_slider.setValue(0)
+    host.white_value = host._pill("0%")
 
     # Recent colours first — quick one-tap re-pick (fast on top, fine-tune below).
     quick_section, quick_layout, _quick_heading = _section(host)
@@ -96,6 +102,12 @@ def build_color_section(host: PanelHost) -> GlassCard:
     light_layout.addLayout(
         host._slider_row(host._tr("slider.temperature"), host.temperature_slider, host.temperature_value, "slider.temperature")
     )
+    light_layout.addLayout(
+        host._slider_row(host._tr("slider.white_led"), host.white_slider, host.white_value, "slider.white_led")
+    )
+    for widget in (host._slider_labels["slider.white_led"], host.white_slider, host.white_value):
+        widget.setToolTip(host._tr("color.white_led_hint"))
+        widget.hide()
     host.color_card.content_layout.addWidget(light)
     return host.color_card
 

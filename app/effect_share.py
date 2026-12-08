@@ -5,7 +5,7 @@ import binascii
 import json
 from typing import Any
 
-from app.diy_effects import MAX_STEPS, MOTION_KEYS
+from app.diy_effects import MAX_STEPS, MOTION_KEYS, clean_transition
 
 # A shareable DIY effect is encoded as ``LUMA1-<base64>`` where the base64 body is
 # a compact JSON payload. The short prefix lets us recognise (and version) codes
@@ -55,7 +55,8 @@ def encode_effect(effect: dict[str, Any]) -> str:
         "t": _KIND,
         "v": _VERSION,
         "name": str(effect.get("name", ""))[:40],
-        "transition": "cut" if str(effect.get("transition", "smooth")) == "cut" else "smooth",
+        # An app that predates a transition reads it as "smooth".
+        "transition": clean_transition(effect.get("transition")),
         "speed": _clamp(effect.get("speed"), 0, 100, 50),
         "steps": [
             {"rgb": s["rgb"], "duration_ms": s["duration_ms"], "motion": s["motion"]}
@@ -91,6 +92,6 @@ def decode_effect(code: str) -> dict[str, Any] | None:
     return {
         "name": str(payload.get("name", ""))[:40],
         "steps": steps,
-        "transition": "cut" if str(payload.get("transition", "smooth")) == "cut" else "smooth",
+        "transition": clean_transition(payload.get("transition")),
         "speed": _clamp(payload.get("speed"), 0, 100, 50),
     }

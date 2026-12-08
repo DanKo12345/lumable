@@ -3,9 +3,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from app.feature_gate import free_effect_limit
 from app.localization import localization_manager
 from app.quick_modes import QUICK_MODE_MAP
 from app.storage import DEFAULT_START_COLOR
+
+# What the Rainbow button plays on a strip without the default code, best
+# first. On the H617A the smooth rainbow, the whole strip changing at once,
+# comes before the wave.
+_RAINBOW_KEYS = (
+    "smooth_rainbow",
+    "smooth_spectrum",
+    "govee_smooth_rainbow",
+    "triones_rainbow",
+    "magic_home_rainbow",
+    "govee_rainbow",
+)
 
 
 @dataclass
@@ -262,11 +275,16 @@ class QuickModeController:
             return effect_code
         if mode_key != "rainbow":
             return None
-        for effect in host._ble.effect_presets():
-            if effect.key in {"smooth_rainbow", "smooth_spectrum", "triones_rainbow", "magic_home_rainbow", "govee_rainbow"}:
-                if host._ble.supports_effect_code(effect.code):
-                    return effect.code
-        return None
+        presets = list(host._ble.effect_presets())
+        unlocked = len(presets) if host._can_use("all_effects") else free_effect_limit()
+        candidates = [
+            (index >= unlocked, _RAINBOW_KEYS.index(effect.key), effect.code)
+            for index, effect in enumerate(presets)
+            if effect.key in _RAINBOW_KEYS and host._ble.supports_effect_code(effect.code)
+        ]
+        # The best rainbow the plan unlocks; a locked one only if that is all
+        # there is, as before.
+        return min(candidates)[2] if candidates else None
 
     def matches(self, mode, state: dict) -> bool:
         if hasattr(mode, "matches") and mode.matches(state):

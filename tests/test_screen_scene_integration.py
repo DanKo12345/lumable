@@ -280,7 +280,7 @@ def test_the_seed_handed_to_the_stream_is_a_real_rgb_triple(monkeypatch) -> None
         def attach_sources(self, **_kwargs) -> None:
             pass
 
-        def start(self, _sink, *, mode, initial=(0, 0, 0), measures_a_link=True) -> None:
+        def start(self, _sink, *, mode, initial=(0, 0, 0), measures_a_link=True, zone_sink=None) -> None:
             started["initial"] = initial
             started["mode"] = mode
             started["measures_a_link"] = measures_a_link

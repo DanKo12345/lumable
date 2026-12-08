@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen,
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from app.motion_policy import motion_policy
+from app.scene_looks import color_at, look_for
 from app.theme import qcolor_from_token, theme_manager
 
 
@@ -210,6 +211,12 @@ class EffectPreviewStrip(QWidget):
         elapsed_ms = max(0, self._elapsed.elapsed())
         delta_ms = max(0, elapsed_ms - self._last_tick_ms)
         self._last_tick_ms = elapsed_ms
+        look = look_for(self._effect_key)
+        if look is not None:
+            # The scene's own pace: these run on the strip and take no speed.
+            self._scene_phase = self._phase_from_elapsed(elapsed_ms, look.cycle_seconds * 1000.0) / (math.pi * 2.0)
+            self.update()
+            return
         semantic_key = effect_semantic_key(self._effect_key, self._effect_code)
         if semantic_key.startswith("jump"):
             palette_size = len(self._effect_palette())
@@ -348,6 +355,10 @@ class EffectPreviewStrip(QWidget):
             painter.setOpacity(1.0)
 
     def _paint_effect_material(self, painter: QPainter, path: QPainterPath, rect: QRectF, is_dark: bool) -> None:
+        look = look_for(self._effect_key)
+        if look is not None:
+            self._paint_scene(painter, path, rect, is_dark, look)
+            return
         key = effect_semantic_key(self._effect_key, self._effect_code)
         if key.startswith("flash"):
             self._paint_flash(painter, path, rect, is_dark)
@@ -445,6 +456,24 @@ class EffectPreviewStrip(QWidget):
             flash.setColorAt(0.28, QColor(color.red(), color.green(), color.blue(), 48 if is_dark else 56))
             flash.setColorAt(1.0, QColor(255, 255, 255, 0))
             painter.fillPath(path, flash)
+
+    def _paint_scene(self, painter: QPainter, path: QPainterPath, rect: QRectF, is_dark: bool, look) -> None:
+        """A captured scene drawn as the strip shows it: colour along its length."""
+        phase = getattr(self, "_scene_phase", 0.0)
+        alpha = 0.86 if is_dark else 0.8
+        slices = 60
+        gradient = QLinearGradient(rect.left(), rect.center().y(), rect.right(), rect.center().y())
+        for index in range(slices + 1):
+            position = index / slices
+            red, green, blue = color_at(look, phase, position)
+            gradient.setColorAt(position, QColor(red, green, blue, round(alpha * 255)))
+        painter.fillPath(path, gradient)
+        # A soft lens over the colour, as the LEDs sit under a diffuser.
+        sheen = QLinearGradient(0, rect.top(), 0, rect.bottom())
+        sheen.setColorAt(0.0, QColor(255, 255, 255, 30 if is_dark else 44))
+        sheen.setColorAt(0.5, QColor(255, 255, 255, 0))
+        sheen.setColorAt(1.0, QColor(0, 0, 0, 34 if is_dark else 18))
+        painter.fillPath(path, sheen)
 
     def _paint_rainbow(self, painter: QPainter, path: QPainterPath, rect: QRectF, is_dark: bool) -> None:
         width = max(1.0, rect.width())

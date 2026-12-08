@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/DanKo12345/lumable/releases">
-    <img alt="Download LumaBLE 0.4.5 beta for Windows" src="https://img.shields.io/badge/Download_for_Windows-0.4.5_beta-2f78d4?style=for-the-badge&logo=windows11&logoColor=white">
+    <img alt="Download LumaBLE 0.4.6 beta for Windows" src="https://img.shields.io/badge/Download_for_Windows-0.4.6_beta-2f78d4?style=for-the-badge&logo=windows11&logoColor=white">
   </a>
 </p>
 
@@ -53,6 +53,9 @@ No hub, no bridge, no account. The controller you already own, driven from the d
 - **Windows shortcuts** — use tray actions and optional global hotkeys without opening the main window.
 - **Background schedules** — Pro power rules can run through Windows even while LumaBLE is closed.
 - **Local API** — pair a phone on the same network and control lights from a mobile browser.
+- **Home Assistant** — with Pro, the strip appears in Home Assistant as a light through MQTT discovery.
+- **State read back** — on controllers that can say, LumaBLE shows what the strip is actually showing,
+  including changes made with its remote or the maker's app.
 - **Portable backup** — move scenes, rules, groups and settings without exporting device addresses or secrets.
 - **Diagnostics** — export controller, protocol and BLE details without digging through log files.
 - **Accessible desktop UI** — keyboard navigation, reduced-motion support, light and dark themes.
@@ -83,16 +86,29 @@ The current Windows beta is not code-signed, so Microsoft Defender SmartScreen m
 ## Free And Pro
 
 Core controller discovery and light control are free. Pro unlocks screen sync, music sync, the full
-effect library, DIY effects, import/export, unlimited profiles, custom quick modes and schedules that
-run while LumaBLE is closed. Hardware compatibility is never restricted to Pro.
+effect library, DIY effects, import/export, unlimited profiles, custom quick modes, MQTT for Home
+Assistant and schedules that run while LumaBLE is closed. Hardware compatibility is never restricted
+to Pro.
 
 ## Supported Controllers
 
 - BLEDOM / ELK-BLEDOM compatible controllers.
-- Govee H617A over Bluetooth: whole-strip colour, brightness, and 34 built-in scenes.
+- Govee H617A over Bluetooth: whole-strip colour, brightness, 34 built-in scenes and 14 DIY patterns
+  that run on the strip. Its state is read back.
 - Magic Home / MagicLight BLE controllers.
 - BanlanX SP61x / SP62x BLE controllers.
 - Triones / Happy Lighting compatible BLE controllers.
+
+### Experimental
+
+Written from published protocol notes and not yet tried on the hardware. LumaBLE marks them as
+experimental; a report of what works and what does not is very welcome.
+
+- ELK-BLEDOB, ELK-BLEDOM0E, ELK-BLEDDM, ELK-LAMPL, ELK-BULB, MELK, JACKYLED, XROCKER and LEDBLE, each
+  with its own command bytes.
+- Other Govee H6xxx lights over Bluetooth: power, brightness and whole-strip colour.
+- Reading back the state of Triones and Magic Home controllers, and the white LED of those that
+  report one (RGBW or RGB/W).
 
 ### Recognised, control not yet supported
 
@@ -101,6 +117,8 @@ run while LumaBLE is closed. Hardware compatibility is never restricted to Pro.
   **Check** to run a read-only look at what it offers, then save the **BLE scan report** from
   Diagnostics and attach it to
   [issue #2](https://github.com/DanKo12345/lumable/issues/2).
+- **Zengge LEDnetWF** — named from its advertisement. These controllers use several protocols that
+  differ by product, so LumaBLE does not send them commands yet.
 
 ### Reporting a controller LumaBLE does not know
 
@@ -151,4 +169,4 @@ support.
 
 Author: `dollza`
 
-Current release: `0.4.5 beta`
+Current release: `0.4.6 beta`

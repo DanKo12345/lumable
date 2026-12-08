@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.ble_drivers import lednet_classic
 from app.ble_drivers.base import EffectPreset, LedBleDriver, clamp, packet, scale_percent_to_byte
 from app.ble_drivers.bledom import TARGET_SERVICE_UUID
 from app.ble_drivers.magic_home import MAGIC_HOME_SERVICE_UUID, MAGIC_HOME_WRITE_UUID
@@ -60,7 +61,7 @@ TRIONES_EFFECTS: tuple[EffectPreset, ...] = (
 )
 
 
-class TrionesDriver(LedBleDriver):
+class TrionesDriver(lednet_classic.LednetClassicState, LedBleDriver):
     id = "triones"
     display_name = "Triones"
     name_tokens = (
@@ -99,9 +100,11 @@ class TrionesDriver(LedBleDriver):
 
     def __init__(self) -> None:
         self._last_brightness_percent = 100
+        self.reset_runtime_state()
 
     def reset_runtime_state(self) -> None:
         self._last_brightness_percent = 100
+        self.reset_lednet_state()
 
     def remember_brightness(self, value_percent: int) -> None:
         self._last_brightness_percent = clamp(value_percent, 0, 100)
@@ -145,13 +148,12 @@ class TrionesDriver(LedBleDriver):
 
     def color_payloads(self, red: int, green: int, blue: int) -> list[bytes]:
         factor = self._last_brightness_percent / 100
-        return [
-            build_color_command(
-                round(clamp(red, 0, 255) * factor),
-                round(clamp(green, 0, 255) * factor),
-                round(clamp(blue, 0, 255) * factor),
-            )
-        ]
+        rgb = (
+            round(clamp(red, 0, 255) * factor),
+            round(clamp(green, 0, 255) * factor),
+            round(clamp(blue, 0, 255) * factor),
+        )
+        return [self._with_white(rgb, build_color_command(*rgb))]
 
     def brightness_payloads(self, value_percent: int) -> list[bytes]:
         self.remember_brightness(value_percent)

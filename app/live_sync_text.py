@@ -63,6 +63,18 @@ def _settings_lines(settings: Mapping | None) -> list[str]:
         # Nothing was produced, so there are no settings that produced it.
         # Naming the current ones here would invent a sample.
         return ["last sample: none, no frame completed this run"]
+    zones = settings.get("final_zones")
+    raw_zones = settings.get("raw_zones")
+    if isinstance(zones, (tuple, list)) and isinstance(raw_zones, (tuple, list)) and len(zones) == len(raw_zones) == 2:
+        colour = (
+            f"last colour (two zones, screen order): left raw {_hex(raw_zones[0])} -> final {_hex(zones[0])}, "
+            f"right raw {_hex(raw_zones[1])} -> final {_hex(zones[1])}"
+        )
+    else:
+        # Raw is what the frame averaged to; final is after shaping and
+        # smoothing. Which of the two is already wrong says whether to look at
+        # the sampling or at the profile.
+        colour = f"last colour: raw {_hex(settings.get('raw_rgb'))} -> final {_hex(settings.get('final_rgb'))}"
     return [
         "last sample settings: profile {profile}, region {region}, monitor {monitor}, "
         "intensity {intensity}, smoothness {smoothness}".format(
@@ -72,11 +84,7 @@ def _settings_lines(settings: Mapping | None) -> list[str]:
             intensity=settings.get("intensity", "-"),
             smoothness=settings.get("smoothness", "-"),
         ),
-        # Raw is what the frame averaged to; final is after shaping and
-        # smoothing. Which of the two is already wrong says whether to look at
-        # the sampling or at the profile.
-        f"last colour: raw {_hex(settings.get('raw_rgb'))} "
-        f"-> final {_hex(settings.get('final_rgb'))}",
+        colour,
     ]
 
 

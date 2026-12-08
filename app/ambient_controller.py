@@ -12,7 +12,7 @@ from app.capture_regions import region_for_monitor
 from app.color_stream import ColorStreamEngine
 from app.live_sync_metrics import LiveSyncMetrics, LiveSyncReport
 from app.screen_profiles import get_profile, resolve_configs
-from app.screen_sample import extract_color, sample_step_for
+from app.screen_sample import RGB, extract_color, extract_zones, sample_step_for
 from app.screen_temporal import TemporalFilter
 
 
@@ -28,6 +28,7 @@ class AmbientOptions:
     intensity: int = 55    # user boost on top of the profile (55 = neutral)
     smoothness: int = 65   # user smoothing on top of the profile (65 = neutral)
     interval_s: float = 0.05  # min gap between capture attempts; real dt is measured
+    two_zones: bool = False
 
 
 # A floor on the frame period (50 fps), and the pause used when a frame overran
@@ -50,6 +51,8 @@ class ScreenSample:
     captured_at: float = 0.0
     rgb: tuple[int, int, int] = (0, 0, 0)
     frame_id: int = 0
+    zones: tuple[RGB, RGB] | None = None
+    raw_zones: tuple[RGB, RGB] | None = None
 
 
 class _CaptureError(Exception):
@@ -101,7 +104,8 @@ class AmbientController(QObject):
         # assignment, because reading the settings from the live options and the
         # colour from the last frame lets the report pair a colour with settings
         # that never made it. Written on the capture thread, read on the UI one.
-        self._last_sample: tuple[AmbientOptions, tuple[int, int, int], tuple[int, int, int]] | None = None
+        # (options, raw, final, raw zones, final zones); the zones are None for one colour.
+        self._last_sample: tuple | None = None
         self._sink: Callable[[int, int, int, int, int], bool] | None = None
         # A write's result can come back on the BLE thread, or inline on this
         # one if the future was already done. Either way it must not be recorded
@@ -116,6 +120,9 @@ class AmbientController(QObject):
 
     def options(self) -> AmbientOptions:
         return self._options
+
+    def accepts_sample(self, sample: ScreenSample) -> bool:
+        return bool(self._token) and sample.session_token == self._token
 
     def configure(self, **changes) -> None:
         # Just swap the immutable options — the capture thread notices and
@@ -215,8 +222,8 @@ class AmbientController(QObject):
         sample = self._last_sample
         if sample is None:
             return {"sampled": False}
-        options, raw, final = sample
-        return {
+        options, raw, final, raw_zones, zones = sample
+        settings = {
             "sampled": True,
             "profile": options.profile_id,
             "region": options.region,
@@ -226,6 +233,11 @@ class AmbientController(QObject):
             "raw_rgb": raw,
             "final_rgb": final,
         }
+        if zones is not None:
+            # Two halves are two colours; the left one alone would describe half
+            # of what the strip was given. Screen order, before any swap.
+            settings.update(layout="zones", raw_zones=raw_zones, final_zones=zones)
+        return settings
 
     def _accept_sample(self, r: int, g: int, b: int, token: int, frame_id: int) -> None:
         """The gate between the capture thread and the strip.
@@ -336,6 +348,8 @@ class AmbientController(QObject):
             # or a slider changes — never reset — so switching profile eases from
             # the current colour instead of snapping to black.
             temporal = TemporalFilter(initial=initial)
+            left_temporal = TemporalFilter(initial=initial)
+            right_temporal = TemporalFilter(initial=initial)
             applied: AmbientOptions | None = None
             resolved = None
             prev_t = time.monotonic()
@@ -353,6 +367,8 @@ class AmbientController(QObject):
                             get_profile(options.profile_id), options.intensity, options.smoothness
                         )
                         temporal.set_config(resolved.temporal)
+                        left_temporal.set_config(resolved.temporal)
+                        right_temporal.set_config(resolved.temporal)
                         applied = options
 
                     index = max(0, options.monitor_index)
@@ -372,19 +388,20 @@ class AmbientController(QObject):
                     # ~2500 samples on a 2-D grid regardless of resolution: a full
                     # pass in pure Python holds the GIL and stalls the UI thread.
                     sample = replace(resolved.sample, sample_step=sample_step_for(shot.width, shot.height))
-                    raw = extract_color(shot.bgra, shot.width, shot.height, sample)
-                    shaped = shape_color(
-                        raw,
-                        saturation=resolved.shape.saturation,
-                        gamma=resolved.shape.gamma,
-                        min_brightness=resolved.shape.min_brightness,
-                        max_brightness=resolved.shape.max_brightness,
-                        min_saturation=resolved.shape.min_saturation,
-                    )
-                    final = temporal.push(shaped, dt)
+                    raw_zones = zones = None
+                    if options.two_zones:
+                        raw_zones = extract_zones(shot.bgra, shot.width, shot.height, sample)
+                        zones = (
+                            self._shape_sample(raw_zones[0], resolved.shape, left_temporal, dt),
+                            self._shape_sample(raw_zones[1], resolved.shape, right_temporal, dt),
+                        )
+                        raw, final = raw_zones[0], zones[0]
+                    else:
+                        raw = extract_color(shot.bgra, shot.width, shot.height, sample)
+                        final = self._shape_sample(raw, resolved.shape, temporal, dt)
                     # One assignment: the options in scope are the ones this
                     # frame was made with, whatever the user has changed since.
-                    self._last_sample = (options, raw, final)
+                    self._last_sample = (options, raw, final, raw_zones, zones)
                     # Grab and colour work only: the wait between frames and
                     # everything BLE stay out, or a slow strip would read as slow
                     # code and the worst-frame figure would point at the wrong end.
@@ -393,7 +410,8 @@ class AmbientController(QObject):
                         token, done, frame_ms=(done - frame_started) * 1000.0
                     )
                     # Only the final colour reaches BLE; the preview shows both.
-                    self.preview_sampled.emit(raw[0], raw[1], raw[2], final[0], final[1], final[2])
+                    if zones is None:
+                        self.preview_sampled.emit(*raw, *final)
                     self.screen_sampled.emit(
                         ScreenSample(
                             session_token=token,
@@ -403,6 +421,8 @@ class AmbientController(QObject):
                             captured_at=done,
                             rgb=(final[0], final[1], final[2]),
                             frame_id=frame_id,
+                            zones=zones,
+                            raw_zones=raw_zones,
                         )
                     )
                     if self._engine.is_running():
@@ -432,3 +452,15 @@ class AmbientController(QObject):
             # drivers and permissions instead of at this application.
             self._metrics.processing_failed(token, time.monotonic())
             self.failed.emit(str(exc))
+
+    @staticmethod
+    def _shape_sample(raw, shape, temporal, dt):
+        shaped = shape_color(
+            raw,
+            saturation=shape.saturation,
+            gamma=shape.gamma,
+            min_brightness=shape.min_brightness,
+            max_brightness=shape.max_brightness,
+            min_saturation=shape.min_saturation,
+        )
+        return temporal.push(shaped, dt)
