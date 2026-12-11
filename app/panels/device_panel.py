@@ -118,6 +118,21 @@ def build_device_section(host: PanelHost) -> GlassCard:
     primary_layout.addLayout(connected_actions, 1, 0, 1, 2)
     host.device_card.content_layout.addWidget(host.primary_strip_row)
 
+    host.strip_check_status = QLabel()
+    host.strip_check_status.setObjectName("deviceStripMeta")
+    host.strip_check_status.setWordWrap(True)
+    host.device_card.content_layout.addWidget(host.strip_check_status)
+    check_row = QHBoxLayout()
+    check_row.setSpacing(ROW_SPACING_TIGHT)
+    host.strip_check_button = host._button(host._tr("strip_check.title"), "ghost")
+    host.strip_check_report = host._button(host._tr("strip_check.save"), "ghost")
+    host.strip_check_yes = host._button(host._tr("strip_check.yes"), "ghost")
+    host.strip_check_no = host._button(host._tr("strip_check.no"), "ghost")
+    for action in (host.strip_check_button, host.strip_check_yes, host.strip_check_no, host.strip_check_report):
+        check_row.addWidget(action)
+    check_row.addStretch(1)
+    host.device_card.content_layout.addLayout(check_row)
+
     # ── Extra strips ──────────────────────────────────────────────────
     # "Add strip" now sits with the list it adds to, so it reads as one idea.
     mirrors_row = QHBoxLayout()

@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
 
@@ -52,12 +53,17 @@ def test_release_version_is_consistent_across_build_metadata() -> None:
     assert "VersionInfoVersion={#MyAppVersion}" in installer.splitlines()
     assert f"StringStruct('FileVersion', '{APP_VERSION}')" in version_info
     assert f"StringStruct('ProductVersion', '{APP_VERSION}')" in version_info
-    assert f"Download LumaBLE {APP_VERSION} beta for Windows" in readme
-    assert f"Download_for_Windows-{APP_VERSION}_beta" in readme
-    assert f"Current release: `{APP_VERSION} beta`" in readme
-    assert f"Версия: `{APP_VERSION} beta`" in localized_readmes["ru"]
-    assert f"Versión: `{APP_VERSION} beta`" in localized_readmes["es"]
-    assert f"版本：`{APP_VERSION} beta`" in localized_readmes["zh"]
+
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    published = re.search(r"^## \[([\d.]+)\] - \d{4}-\d{2}-\d{2}$", changelog, re.MULTILINE)
+    assert published is not None, "changelog should name the most recent published release"
+    published_version = published[1]
+    assert f"Download LumaBLE {published_version} beta for Windows" in readme
+    assert f"Download_for_Windows-{published_version}_beta" in readme
+    assert f"Current release: `{published_version} beta`" in readme
+    assert f"Версия: `{published_version} beta`" in localized_readmes["ru"]
+    assert f"Versión: `{published_version} beta`" in localized_readmes["es"]
+    assert f"版本：`{published_version} beta`" in localized_readmes["zh"]
 
 
 def test_author_signature_mark_uses_shared_signature() -> None:

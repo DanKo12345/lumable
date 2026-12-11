@@ -5,7 +5,6 @@ from app.feature_gate import is_pro
 from app.localization import localization_manager
 from app.motion_policy import DEFAULT_MOTION_MODE, normalize_motion_mode
 from app.panels.diagnostics_panel import resize_diagnostics_action_buttons
-from app.storage import save_settings
 
 
 class UiLocalizationController:
@@ -71,7 +70,7 @@ class UiLocalizationController:
         if host._language not in localization_manager.available_languages():
             host._language = localization_manager.language
             host._settings["language"] = host._language
-            save_settings(host._settings)
+            host._queue_preferences("language")
         self.apply_texts()
         self.refresh_localized_log_lines()
         host._theme_controller.sync_theme_button()

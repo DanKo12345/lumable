@@ -29,7 +29,6 @@ from app.music_gate import (
     slider_for_db,
     slider_for_rms,
 )
-from app.storage import save_settings
 from app.widgets import ColorPickerOverlay, ValueChip
 from app.widgets.animation_helpers import motion_reduced, play_or_complete
 from app.widgets.band_meter import FLASH_S, follow_level
@@ -917,7 +916,7 @@ class MusicUiController:
         }
         music["mic_device" if self._source == "mic" else "device"] = active_device
         host._settings["music"] = music
-        save_settings(host._settings)
+        host._queue_preferences("music")
 
     def _on_recovery_changed(self, token: int, recovering: bool) -> None:
         if token != self._music.session_token() or not self._music.is_running():

@@ -461,6 +461,8 @@ def test_write_retries_transient_failures_before_success() -> None:
         properties = ["write-without-response"]
 
     class FakeClient:
+        is_connected = True
+
         async def write_gatt_char(self, characteristic, payload: bytes, *, response: bool) -> None:
             calls.append((str(characteristic.uuid), payload, response))
             if len(calls) <= 2:

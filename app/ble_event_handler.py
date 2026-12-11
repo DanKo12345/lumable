@@ -115,7 +115,7 @@ class BleEventHandler:
         if cleaned == self._saved_extras():
             return  # nothing changed — don't churn the settings file
         host._settings["extra_device_addresses"] = cleaned
-        save_settings(host._settings)
+        host._queue_preferences("extra_device_addresses")
 
     def _remember_extras(self, live: list[str]) -> None:
         """Union, never subtract: losing the link (which emits an empty list)
@@ -271,6 +271,17 @@ class BleEventHandler:
         overlay.closed.connect(lambda: setattr(self, "_promote_overlay", None))
         overlay.open()
 
+    def _remember_primary(self, address: str, name: str, *, newly_trusted: bool = False) -> None:
+        host = self._host
+        settings = host._settings
+        keys = ["trusted_device_addresses"] if newly_trusted else []
+        if settings.get("last_device_address") != address or settings.get("last_device_name") != name:
+            settings["last_device_address"] = address
+            settings["last_device_name"] = name
+            keys.extend(("last_device_address", "last_device_name"))
+        if keys:
+            host._queue_preferences(*keys)
+
     def on_primary_changed(self, address: str, name: str) -> None:
         """The main strip swapped places with a mirror — follow it everywhere."""
         host = self._host
@@ -279,9 +290,7 @@ class BleEventHandler:
             return
         display = self._display_name(address, str(name or "").strip())
         if isinstance(host._settings, dict):
-            host._settings["last_device_address"] = address
-            host._settings["last_device_name"] = display
-            save_settings(host._settings)
+            self._remember_primary(address, display)
         # The roles just swapped: the new primary stops being an extra, and the
         # old one joins the extras when it was kept connected. Offline extras
         # that were saved earlier stay remembered.
@@ -314,7 +323,7 @@ class BleEventHandler:
         else:
             names.pop(address, None)
         host._settings["device_names"] = names
-        save_settings(host._settings)
+        host._queue_preferences("device_names")
         # Reflect the new name wherever the device is shown.
         self._relabel_device_combo()
         self._sync_last_device_hint()
@@ -478,12 +487,7 @@ class BleEventHandler:
         if device.get("supported", True) is False:
             # Never the ordinary connect path for a device no driver claims:
             # that would mean writing a guessed protocol to unknown hardware.
-            host._inspect_in_progress = True
-            host._inspection_token += 1
-            host._sync_connect_buttons()
-            host._ble.inspect_device(
-                device["address"], device.get("name", ""), token=host._inspection_token
-            )
+            self.inspect_selected(device["address"], device.get("name", ""))
             return
         host._connect_in_progress = True
         # Set immediately before the attempt, and only here: this is the one
@@ -492,6 +496,14 @@ class BleEventHandler:
         host.device_status.setText(host._tr("device.status.connecting"))
         host._sync_connect_buttons()
         host._ble.connect_to_address(device["address"])
+
+    def inspect_selected(self, address: str, name: str) -> int:
+        host = self._host
+        host._inspect_in_progress = True
+        host._inspection_token += 1
+        host._sync_connect_buttons()
+        host._ble.inspect_device(address, name, token=host._inspection_token)
+        return host._inspection_token
 
     def start_autoconnect(self) -> None:
         host = self._host
@@ -566,7 +578,7 @@ class BleEventHandler:
         self._pending_trusted_mirror = ""
 
     def _store_trusted(self, address: str) -> bool:
-        """Record that this person chose this strip. Returns whether it changed.
+        """Record a choice in memory. The caller persists it with the device.
 
         The single door. Trust is granted by an act — pressing Connect, pressing
         Add strip — and never by an address merely turning up connected, because
@@ -582,7 +594,6 @@ class BleEventHandler:
             return False
         trusted.append(wanted)
         host._settings["trusted_device_addresses"] = trusted
-        save_settings(host._settings)
         return True
 
     def _is_trusted(self, address: str) -> bool:
@@ -847,19 +858,12 @@ class BleEventHandler:
             # trust to the address that replaced it.
             chosen = self._pending_trusted_primary
             self._clear_pending_trust()
-            if chosen and chosen == normalize_address(address):
-                self._store_trusted(address)
-            self._select_primary_in_combo(
-                address,
-                self._device_name_for_address(address) or address,
-            )
+            newly_trusted = chosen == normalize_address(address) and self._store_trusted(address)
+            device_name = self._device_name_for_address(address)
+            self._select_primary_in_combo(address, device_name or address)
             if self._is_trusted(address):
-                host._settings["last_device_address"] = address
-                device_name = self._device_name_for_address(address)
-                if device_name and device_name != address:
-                    host._settings["last_device_name"] = device_name
+                self._remember_primary(address, device_name, newly_trusted=newly_trusted)
                 self._sync_last_device_hint(name=device_name or address, address=address)
-                save_settings(host._settings)
             else:
                 # Connected, and shown as connected, but not written down. An
                 # address arriving here has not necessarily been chosen — a
@@ -894,13 +898,20 @@ class BleEventHandler:
             hint.setVisible(wanted)
 
     def _device_name_for_address(self, address: str) -> str:
-        custom = self._device_names().get(str(address).strip(), "")
+        wanted = normalize_address(address)
+        custom = self._device_names().get(wanted, "")
         if custom:
             return custom
-        for device in self._host._devices:
-            if str(device.get("address", "")).strip() == address:
-                return str(device.get("name", "")).strip()
-        return str(self._host._settings.get("last_device_name", "")).strip()
+        device = find_device(self._host._devices, wanted)
+        if device is not None:
+            name = str(device.get("name") or "").strip()
+            if name and normalize_address(name) != wanted:
+                return name
+        settings = self._host._settings
+        previous = normalize_address(settings.get("last_device_address"))
+        if previous and previous != wanted:
+            return ""
+        return str(settings.get("last_device_name", "")).strip()
 
     def _signal_text(self, device: dict[str, Any]) -> str:
         """How this device's signal reads, in words. Empty if nothing was heard.
@@ -1100,7 +1111,8 @@ class BleEventHandler:
         wanted = self._pending_trusted_mirror
         if wanted and wanted in live:
             self._pending_trusted_mirror = ""
-            self._store_trusted(wanted)
+            if self._store_trusted(wanted):
+                host._queue_preferences("trusted_device_addresses")
         for address in live:
             self._cancel_restore(address)  # it is up; stop the retry schedule
         primary = str(host._settings.get("last_device_address", "")).strip().upper()

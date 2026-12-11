@@ -17,21 +17,23 @@ from bleak.exc import BleakError
 from PySide6.QtCore import QObject, Qt, Signal
 
 from app.app_info import APP_VERSION
+from app.ble_discovery import classify_advertisement
 from app.ble_drivers import (
     EFFECTS,
     detect_connected_driver,
-    detect_scan_driver,
     get_driver_by_id,
+    is_recognised_only_name,
     probe_driver_candidates,
 )
 from app.ble_drivers.base import DeviceState, EffectSequence, LedBleDriver, clamp
 from app.ble_drivers.govee_h617a import GoveeH617ADriver
+from app.ble_drivers.zengge_mini_rgb import ZenggeMiniRGBDriver
+from app.ble_frame_writer import LatestFrameWriter
 from app.ble_reliability import WritePacer, classify_disconnect, reconnect_delay
 from app.ble_routing import plan_targets, swap_primary
 from app.color_fade import color_distance, fade_frames
-from app.known_signatures import identify_record
 from app.localization import localization_manager
-from app.scan_choices import find_device
+from app.scan_choices import find_device, normalize_address
 from app.scan_observations import ScanObservations
 from app.scan_ranking import by_signal
 from app.scan_snapshot import (
@@ -103,6 +105,8 @@ class DeviceConnection:
     # Pacing is per link: each controller floods on its own connection, so a
     # shared pacer would needlessly serialise writes across strips.
     pacer: WritePacer = field(default_factory=WritePacer)
+    frames: LatestFrameWriter = field(default_factory=LatestFrameWriter)
+    stream_route: tuple[BleakGATTCharacteristic, bool] | None = None
 
 
 # Outcome codes for a tracked operation.
@@ -232,6 +236,7 @@ class BleController(QObject):
         self._ble_history: list[dict[str, str]] = []
         self._last_ble_error = ""
         self._stream_busy = False
+        self._rgb_stream_token: object | None = None
         self._screen_zone_generation = 0
         self._zone_output = None
         # When each live link last carried a write, for controllers that close an
@@ -280,12 +285,17 @@ class BleController(QObject):
         if self._shutdown_started:
             return
         self._shutdown_started = True
-        if self._client is not None:
+        if self._client is not None or self._mirror_connections:
             future = asyncio.run_coroutine_threadsafe(self._disconnect(), self._loop)
-            future.result(timeout=5)
-        self._loop.call_soon_threadsafe(self._loop.stop)
-        if threading.current_thread() is not self._thread:
-            self._thread.join(timeout=5)
+        else:
+            future = None
+        try:
+            if future is not None:
+                future.result(timeout=5)
+        finally:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            if threading.current_thread() is not self._thread:
+                self._thread.join(timeout=5)
 
     def shutdown_async(self) -> None:
         if self._shutdown_started:
@@ -296,7 +306,7 @@ class BleController(QObject):
             self.shutdown_finished.emit()
             return
 
-        if self._client is None:
+        if self._client is None and not self._mirror_connections:
             self._loop.call_soon_threadsafe(self._loop.stop)
             self.shutdown_finished.emit()
             return
@@ -412,12 +422,16 @@ class BleController(QObject):
             state = self._operations.get(operation_id)
             return bool(state is not None and state.cancel_requested)
 
-    async def _run_serialized(self, coroutine, operation_id: int | None = None):
+    async def _run_serialized(self, coroutine, operation_id: int | None = None, *, stream: bool = False):
         coroutine_started = False
         try:
             async with self._operation_lock:
                 coroutine_started = True
                 self._mark_operation_started(operation_id)
+                if not stream:
+                    for conn in getattr(self, "_mirror_connections", ()):
+                        if isinstance(conn, DeviceConnection):
+                            conn.frames.discard()
                 return await coroutine
         finally:
             if not coroutine_started:
@@ -470,18 +484,19 @@ class BleController(QObject):
         self._submit(self._scan())
 
     def connect_to_address(self, address: str, *, force_driver_id: str | None = None) -> None:
-        if self._client is not None and self._client.is_connected and self._device is not None and self._device.address == address:
+        device = self._device
+        if device is not None and device.address == address and self._connection_is_open(self._client):
             self.status_changed.emit(localization_manager.status_ble_event("already_connected", address=address))
             self.connected_changed.emit(True, address)
             return
         self._manual_disconnect_requested = False
-        self._cancel_reconnect()
+        self._request_cancel_reconnect()
         self.status_changed.emit(localization_manager.status_ble_event("connecting", address=address))
         self._submit(self._connect(address, force_driver_id=force_driver_id))
 
     def disconnect(self) -> None:
         self._manual_disconnect_requested = True
-        self._cancel_reconnect()
+        self._request_cancel_reconnect()
         self._submit(self._disconnect())
 
     def add_mirror_device(self, address: str) -> None:
@@ -611,11 +626,18 @@ class BleController(QObject):
         write, on the BLE loop thread.
         """
         self._fade_seq = getattr(self, "_fade_seq", 0) + 1
+        rgb = (clamp(red, 0, 255), clamp(green, 0, 255), clamp(blue, 0, 255))
         if self._stream_busy:
+            token = getattr(self, "_rgb_stream_token", None)
+            if token is not None and not self._shutdown_started:
+                # The primary already has a colour write in flight. Its
+                # back-pressure does not apply to the extra strips.
+                try:
+                    self._loop.call_soon_threadsafe(self._offer_mirror_frames, token, rgb)
+                except RuntimeError:
+                    pass  # the loop stopped after the frame was offered
             return False
-        self._last_red = clamp(red, 0, 255)
-        self._last_green = clamp(green, 0, 255)
-        self._last_blue = clamp(blue, 0, 255)
+        self._last_red, self._last_green, self._last_blue = rgb
         self._desired_power_on = True
         self._stream_busy = True
         return self._submit_stream(
@@ -673,16 +695,12 @@ class BleController(QObject):
             or not self.supports_screen_zones() or characteristic is None
         ):
             return
-        if not client.is_connected:
-            self._start_reconnect_after_connection_loss()
-            raise ConnectionLostError("BLE connection was lost before the zone write.")
         # Recorded before the first packet: a pair cut off half way is still the
         # one this strip should show, and the reconnect that follows restores it.
         self._zone_output = (self._primary_address(), zones)
         # Serialize the pair as one frame. Never retry a half with an older colour.
         for payload in driver.screen_zone_payloads(*zones):
-            if client is not self._client or not client.is_connected:
-                raise ConnectionLostError("BLE connection changed during the zone write.")
+            self._require_open_primary(client)
             error = await self._write_attempt(characteristic, payload, False, client=client)
             if error is not None:
                 raise error
@@ -702,7 +720,7 @@ class BleController(QObject):
             return False
         # Streaming frames are best-effort and never tracked: they are replaced
         # by the next frame, so there is nothing for an automation to confirm.
-        wrapper = self._run_serialized(coroutine)
+        wrapper = self._run_serialized(coroutine, stream=True)
         try:
             future = asyncio.run_coroutine_threadsafe(wrapper, self._loop)
         except RuntimeError:
@@ -979,14 +997,78 @@ class BleController(QObject):
         """
         self._submit(self._inspect_device(address, name, token))
 
+    def check_primary_colour(self, address: str) -> int | None:
+        return self._submit(self._check_primary_colour(address), tracked=True)
+
+    @staticmethod
+    async def _show_check_colour(send, read, driver, state: DeviceState) -> bool:
+        if state.power is not True or state.effect_code != 0 or state.rgb is None or not state.brightness:
+            return False
+        brightness = state.brightness
+        test_level = min(5, brightness)
+        red, _, blue = state.rgb
+        test_colour = (32, 96, 255) if red >= blue else (255, 88, 16)
+        colour_attempted = False
+        try:
+            if not await send(driver.brightness_payloads(test_level)):
+                return False
+            dimmed = await read()
+            if (
+                dimmed is None or dimmed.power is not True or dimmed.brightness != test_level
+                or dimmed.effect_code != 0 or dimmed.rgb != state.rgb
+            ):
+                return False
+            colour_attempted = True
+            if not await send(driver.color_payloads(*test_colour)):
+                return False
+            await asyncio.sleep(2.0)
+        finally:
+            colour_restored = not colour_attempted or await send(driver.color_payloads(*state.rgb))
+            brightness_restored = colour_restored and await send(driver.brightness_payloads(brightness))
+        return colour_restored and brightness_restored
+
+    async def _check_primary_colour(self, address: str):
+        # The working link is captured once; a reconnect must never inherit any
+        # of these writes. This check is not routed through the group or scenes.
+        client, driver, characteristic = self._client, self._driver, self._write_characteristic
+        if (
+            normalize_address(address) != normalize_address(self._primary_address())
+            or not self._connection_is_open(client) or characteristic is None
+            or not isinstance(driver, GoveeH617ADriver) or self.has_zone_output()
+            or self._stream_busy or self._playing_itself()
+        ):
+            return NO_TARGET
+
+        async def send(payloads: list[bytes]) -> bool:
+            if not payloads:
+                return False
+            for payload in payloads:
+                if client is not self._client or not self._connection_is_open(client):
+                    return False
+                if await self._write_attempt(characteristic, payload, False, client=client) is not None:
+                    return False
+            return True
+
+        state = await self._query_device_state()
+        if (
+            state is None or not state.segment_brightness or None in state.segment_brightness
+            or len(set(state.segment_brightness)) != 1
+        ):
+            return NO_TARGET
+        if not await self._show_check_colour(send, self._query_device_state, driver, state):
+            return NO_TARGET
+        restored = await self._query_device_state()
+        return None if restored == state else NO_TARGET
+
     async def _inspect_device(self, address: str, name: str = "", token: int = 0):
         from app.scan_snapshot import GattCharacteristic, GattInspection, GattService
 
         services: list[GattService] = []
         error = ""
-        client = BleakClient(address)
+        client = None
         try:
-            await client.connect()
+            client = BleakClient(address)
+            await asyncio.wait_for(client.connect(), timeout=CONNECT_TIMEOUT_SECONDS)
             for service in client.services:
                 characteristics = tuple(
                     GattCharacteristic(
@@ -1003,10 +1085,11 @@ class BleController(QObject):
         finally:
             # Always let go: an inspection that held the link would block the
             # device from being used by anything else, including its own app.
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
+            if client is not None:
+                try:
+                    await asyncio.wait_for(client.disconnect(), timeout=CONNECT_TIMEOUT_SECONDS)
+                except Exception:
+                    pass
 
         inspection = GattInspection(
             address=address, name=name, services=tuple(services), error=error, token=token
@@ -1109,8 +1192,7 @@ class BleController(QObject):
             address = str(getattr(handle, "address", "") or observed.address)
             name = record.name or "Unknown BLE Device"
             service_uuids = list(record.service_uuids)
-            driver = detect_scan_driver(name, service_uuids)
-            known = identify_record(record)
+            driver, known = classify_advertisement(record)
             if driver is not None:
                 self._scan_driver_hints[address] = driver.id
                 results.append(
@@ -1120,6 +1202,7 @@ class BleController(QObject):
                         "rssi": str(record.rssi if record.rssi is not None else ""),
                         "rssi_samples": observed.rssi_samples,
                         "driver": driver.display_name,
+                        "driver_id": driver.id,
                         "supported": True,
                         "experimental": driver.experimental_for_scan(name),
                     }
@@ -1142,6 +1225,7 @@ class BleController(QObject):
                         "services": ", ".join(service_uuids) or "-",
                         "supported": False,
                         "known_name": known.display_name if known is not None else "",
+                        "known_id": known.key if known is not None else "",
                     }
                 )
 
@@ -1290,12 +1374,47 @@ class BleController(QObject):
         # Live frames (screen sync, music, DIY, fades): exempt from pacing — they
         # already self-throttle by dropping frames when a write is in flight.
         driver = self._require_driver()
-        await self._write_many(driver.color_payloads(red, green, blue), "", quiet=True, stream=True)
+        token = object()
+        if self._mirror_connections:
+            self._rgb_stream_token = token
+            self._offer_mirror_frames(token, (red, green, blue))
+        try:
+            await self._write_many(driver.color_payloads(red, green, blue), "", quiet=True, stream=True)
+        finally:
+            self._rgb_stream_token = None
         self._note_white_after_color(driver)
         self._zone_output = None
         if self.active_effect_uses_sequence():
             self._current_effect_code = 0
-        await self._fan_out(lambda d: d.color_payloads(red, green, blue), stream=True)
+    def _offer_mirror_frames(self, token: object, rgb: tuple[int, int, int]) -> None:
+        # A callback posted by the UI can arrive after this frame left the
+        # command lock. It must not publish once an ordinary command can start.
+        if token is not self._rgb_stream_token or self._shutdown_started:
+            return
+        for conn in self._mirror_connections:
+            if isinstance(conn, DeviceConnection):
+                conn.frames.offer(lambda conn=conn: self._write_mirror_frame(conn, rgb))
+
+    async def _write_mirror_frame(self, conn: DeviceConnection, rgb: tuple[int, int, int]) -> None:
+        if not self._connection_is_open(conn.client):
+            return
+        try:
+            payloads = conn.driver.color_payloads(*rgb)
+            if not payloads:
+                return
+            key = (conn.driver.id, tuple(self._payload_signature(payload) for payload in payloads))
+            payload = payloads[conn.preferred_payload_indices.get(key, 0)]
+            if conn.stream_route is not None:
+                characteristic, response = conn.stream_route
+            else:
+                characteristic = conn.write_characteristic
+                properties = {prop.lower() for prop in characteristic.properties}
+                response = "write" in properties and "write-without-response" not in properties
+            # Keep the actual link operation in flight until WinRT finishes.
+            await conn.client.write_gatt_char(characteristic, payload, response=response)
+            self._note_link_activity(conn.client)
+        except BLE_OPERATION_ERRORS + DRIVER_CAPABILITY_ERRORS:
+            pass
 
     # ── addressed write implementations ────────────────────────────────
     def _plan_addresses(self, addresses: list[str] | None) -> dict:
@@ -1511,6 +1630,8 @@ class BleController(QObject):
         self, sequence: EffectSequence, code: int, *, conn: DeviceConnection | None = None,
     ) -> None:
         """Upload through the existing command lock, with no fragment retries."""
+        if isinstance(conn, DeviceConnection) and not await conn.frames.quiesce(WRITE_TIMEOUT_SECONDS):
+            raise RuntimeError(localization_manager.t("error.mirror_write_busy"))
         client = self._client if conn is None else conn.client
         characteristic = self._write_characteristic if conn is None else conn.write_characteristic
         if client is None or characteristic is None:
@@ -1518,7 +1639,7 @@ class BleController(QObject):
 
         def check_connection() -> None:
             current = client is self._client if conn is None else any(item is conn for item in self._mirror_connections)
-            if not current or not client.is_connected:
+            if not current or not self._connection_is_open(client):
                 if conn is None and current:
                     self._start_reconnect_after_connection_loss()
                 raise ConnectionLostError("BLE connection changed during the effect upload.")
@@ -1629,7 +1750,7 @@ class BleController(QObject):
                 # the one that ended this animation.
                 if not self._effect_animation_current(seq, fade_seq):
                     return
-                if self._client is not None and getattr(self._client, "is_connected", False):
+                if self._connection_is_open(self._client):
                     try:
                         await self._write_many(self._require_driver().color_payloads(red, green, blue), "",
                                                quiet=True, stream=True)
@@ -1666,50 +1787,67 @@ class BleController(QObject):
     ) -> DeviceConnection:
         """Find, connect to and identify a controller, returning a ready
         DeviceConnection. Shared by the primary connect path and (later)
-        additional mirror devices. Raises on any failure (the caller cleans up).
+        additional mirror devices. Owns the client until setup succeeds.
 
         ``force_driver_id`` bypasses auto-detection and drives the device with a
         specific driver (used when the user accepts a "try as X" suggestion).
         When ``offer_candidates`` is set and nothing matches, the best safe guess
         is emitted via ``protocol_candidate_found`` before the unsupported error.
         """
+        scanned = find_device(self._last_scan_results, address)
+        mini_rgb = scanned is not None and scanned.get("driver_id") == ZenggeMiniRGBDriver.id
+        if scanned is not None and scanned.get("known_id") and not scanned.get("supported"):
+            raise ProtocolCompatibilityError(localization_manager.t("error.controller_unsupported"))
         device = await asyncio.wait_for(
             BleakScanner.find_device_by_address(address, timeout=FIND_DEVICE_TIMEOUT_SECONDS),
             timeout=FIND_DEVICE_TIMEOUT_SECONDS + 2.0,
         )
         if device is None:
             raise RuntimeError("Device not found. Make sure it is powered on and nearby.")
+        if is_recognised_only_name(str(device.name or "")) and not mini_rgb:
+            raise ProtocolCompatibilityError(localization_manager.t("error.controller_unsupported"))
 
         client = BleakClient(device, disconnected_callback=self._handle_unexpected_disconnect)
         try:
             await asyncio.wait_for(client.connect(), timeout=CONNECT_TIMEOUT_SECONDS)
+            return self._prepare_connection(
+                address, client, device, preferred_driver_id, scanned=scanned, mini_rgb=mini_rgb,
+                force_driver_id=force_driver_id, offer_candidates=offer_candidates,
+            )
         except (Exception, asyncio.CancelledError):
             try:
                 await asyncio.wait_for(client.disconnect(), timeout=CONNECT_TIMEOUT_SECONDS)
             except Exception:
                 pass
             raise
+
+    def _prepare_connection(
+        self, address: str, client: BleakClient, device: BLEDevice, preferred_driver_id: str | None,
+        *, scanned: dict | None, mini_rgb: bool, force_driver_id: str | None, offer_candidates: bool,
+    ) -> DeviceConnection:
         services = client.services
         name = (device.name or "").strip()
         if not name and preferred_driver_id:
             # The address lookup may finish before the scan response with the model name.
-            scanned = find_device(self._last_scan_results, address)
             if scanned is not None and scanned.get("supported"):
                 name = scanned["name"]
-        driver = detect_connected_driver(name, services, preferred_id=preferred_driver_id)
-        if driver is None and force_driver_id:
+        if mini_rgb:
+            candidate = get_driver_by_id(ZenggeMiniRGBDriver.id)
+            driver = candidate if candidate is not None and candidate.pick_write_characteristic(services) else None
+        else:
+            driver = detect_connected_driver(name, services, preferred_id=preferred_driver_id)
+        if driver is None and force_driver_id and not mini_rgb:
             # The user chose to try a specific driver on this unrecognised device.
             forced = get_driver_by_id(force_driver_id)
             if forced is not None and forced.allow_protocol_guess and forced.pick_write_characteristic(services) is not None:
                 driver = forced
         if driver is None:
-            await client.disconnect()
             # Keep the full technical detail (services + characteristics) in the
             # diagnostics history for driver work, but show the user a friendly,
             # actionable line instead of the raw GATT dump.
             diagnostic = self._protocol_detection_diagnostic(device, services, preferred_driver_id)
             self._record_ble_history("protocol_mismatch", details=diagnostic)
-            if offer_candidates and not force_driver_id:
+            if offer_candidates and not force_driver_id and not mini_rgb:
                 candidates = probe_driver_candidates(name, services)
                 if candidates:
                     best = candidates[0]
@@ -1726,7 +1864,6 @@ class BleController(QObject):
         driver.remember_brightness(self._last_brightness)
         characteristic = driver.pick_write_characteristic(services)
         if characteristic is None:
-            await client.disconnect()
             raise RuntimeError("No writable GATT characteristic was found on this device.")
         return DeviceConnection(
             address=address,
@@ -1808,6 +1945,8 @@ class BleController(QObject):
         if conn is None:
             return
         self._mirror_connections.remove(conn)
+        if isinstance(conn, DeviceConnection):
+            conn.frames.retire()
         try:
             await conn.client.disconnect()
         except BLE_OPERATION_ERRORS:
@@ -1833,7 +1972,17 @@ class BleController(QObject):
         swapped = swap_primary(current, list(self._mirror_connections), address)
         if swapped is None:
             return
-        promoted, mirrors = swapped
+        promoted, _ = swapped
+        if not await promoted.frames.quiesce(WRITE_TIMEOUT_SECONDS):
+            raise RuntimeError(localization_manager.t("error.mirror_write_busy"))
+        # A disconnect callback can remove any link while the last frame drains.
+        if self._client is not current.client or not self._connection_is_open(current.client):
+            return
+        swapped = swap_primary(current, self._mirror_connections, address)
+        if swapped is None or swapped[0] is not promoted or not self._connection_is_open(promoted.client):
+            return
+        _, mirrors = swapped
+        promoted.frames.retire()
 
         # "Switch" rather than "swap": drop the old primary from the mirror set
         # in the same operation, before any further light command can fan out.
@@ -1882,6 +2031,9 @@ class BleController(QObject):
     async def _disconnect_all_mirrors(self) -> None:
         mirrors = getattr(self, "_mirror_connections", None) or []
         self._mirror_connections = []
+        for conn in mirrors:
+            if isinstance(conn, DeviceConnection):
+                conn.frames.retire()
         for conn in mirrors:
             try:
                 await conn.client.disconnect()
@@ -1954,18 +2106,23 @@ class BleController(QObject):
         Paced on that mirror's own link unless this is a streaming/fade frame."""
         if not payloads:
             return False
+        if isinstance(conn, DeviceConnection) and not await conn.frames.quiesce(WRITE_TIMEOUT_SECONDS):
+            return False
         if not stream:
             wait = conn.pacer.reserve()
             if wait > 0:
                 await asyncio.sleep(wait)
-        for payload in payloads:
+        for index, payload in enumerate(payloads):
             for characteristic in self._connection_candidates(conn):
                 properties = {prop.lower() for prop in characteristic.properties}
                 prefer_response = "write" in properties and "write-without-response" not in properties
-                if await self._write_attempt(characteristic, payload, prefer_response, client=conn.client) is None:
-                    return True
-                if await self._write_attempt(characteristic, payload, not prefer_response, client=conn.client) is None:
-                    return True
+                for response in (prefer_response, not prefer_response):
+                    if await self._write_attempt(characteristic, payload, response, client=conn.client) is None:
+                        if isinstance(conn, DeviceConnection):
+                            conn.stream_route = (characteristic, response)
+                            key = (conn.driver.id, tuple(self._payload_signature(item) for item in payloads))
+                            conn.preferred_payload_indices[key] = index
+                        return True
         return False
 
     @staticmethod
@@ -1995,6 +2152,12 @@ class BleController(QObject):
         if self._shutdown_started or self._manual_disconnect_requested:
             await connection.client.disconnect()
             raise asyncio.CancelledError
+        if not self._connection_is_open(connection.client):
+            try:
+                await asyncio.wait_for(connection.client.disconnect(), CONNECT_TIMEOUT_SECONDS)
+            except BLE_OPERATION_ERRORS:
+                pass
+            raise ConnectionLostError("BLE connection was lost during setup.")
 
         self._client = connection.client
         self._device = connection.device
@@ -2047,13 +2210,17 @@ class BleController(QObject):
         self._effect_animation_seq = getattr(self, "_effect_animation_seq", 0) + 1
         if cancel_reconnect:
             self._cancel_reconnect()
+        # Retire it before yielding: a disconnect callback during a switch
+        # must not start reconnecting to the previous device.
+        client = self._client
+        if client is not None:
+            self._clear_connection_state()
         await self._disconnect_all_mirrors()
-        if self._client is not None:
+        if client is not None:
             try:
-                await self._client.disconnect()
+                await client.disconnect()
             finally:
                 self._close_session(manual=True)
-                self._clear_connection_state()
                 self.connected_changed.emit(False, "")
                 self.status_changed.emit(localization_manager.status_ble_event("disconnected"))
 
@@ -2085,8 +2252,11 @@ class BleController(QObject):
                 if not {"notify", "indicate"} & {prop.lower() for prop in characteristic.properties}:
                     continue
                 try:
-                    await client.start_notify(
-                        characteristic, lambda _sender, data, link=client: self._on_state_frame(link, data)
+                    await asyncio.wait_for(
+                        client.start_notify(
+                            characteristic, lambda _sender, data, link=client: self._on_state_frame(link, data)
+                        ),
+                        timeout=WRITE_TIMEOUT_SECONDS,
                     )
                 except BLE_OPERATION_ERRORS as exc:
                     self._record_ble_history("state_listen_failed", error=self._exception_message(exc))
@@ -2238,12 +2408,21 @@ class BleController(QObject):
         return getattr(self, "_last_disconnect_reason", "")
 
     def _clear_connection_state(self) -> None:
+        reading = getattr(self, "_state_reading", None)
+        if reading is not None:
+            reading.done.set()
+        self._poll_generation = -1
         self._client = None
         self._device = None
         self._driver = None
         self._write_characteristic = None
         self._write_characteristics = []
         self._preferred_payload_indices = {}
+
+    def _request_cancel_reconnect(self) -> None:
+        # The public entry points run on Qt's thread, not the task's loop.
+        if self._loop.is_running():
+            self._loop.call_soon_threadsafe(self._cancel_reconnect)
 
     def _cancel_reconnect(self) -> None:
         task = self._reconnect_task
@@ -2270,6 +2449,8 @@ class BleController(QObject):
         for conn in list(getattr(self, "_mirror_connections", None) or []):
             if conn.client is client:
                 self._mirror_connections.remove(conn)
+                if isinstance(conn, DeviceConnection):
+                    conn.frames.retire()
                 self.status_changed.emit(localization_manager.status_ble_event("mirror_lost", address=conn.address))
                 self.mirrors_changed.emit(self.mirror_addresses())
                 return
@@ -2343,9 +2524,14 @@ class BleController(QObject):
         if self._shutdown_started or self._manual_disconnect_requested:
             return
         await self._connect(address, from_reconnect=True)
+        client = self._client
+        self._require_open_primary(client)
+        await self._restore_state_after_reconnect()
+        # A second drop cannot spawn a new retry loop while this one is alive.
+        # Let this attempt fail so the existing loop schedules the next one.
+        self._require_open_primary(client)
         self.status_changed.emit(localization_manager.status_ble_event("reconnect_success", address=address))
         self.reconnect_succeeded.emit(address)
-        await self._restore_state_after_reconnect()
 
     async def _restore_state_after_reconnect(self) -> None:
         """After re-pairing, put the strip back the way the user left it.
@@ -2370,14 +2556,18 @@ class BleController(QObject):
             raise RuntimeError("Connect to the LED strip first.")
         return self._driver
 
-    async def _write(self, payload: bytes, description: str, *, quiet: bool = False, stream: bool = False) -> None:
-        if self._client is None or self._write_characteristic is None:
-            raise RuntimeError("Connect to the LED strip first.")
-        if not bool(getattr(self._client, "is_connected", True)):
+    def _require_open_primary(self, client) -> None:
+        if client is None or client is not self._client:
+            raise ConnectionLostError("BLE connection changed during an operation.")
+        if not self._connection_is_open(client):
             self._start_reconnect_after_connection_loss()
-            self._set_last_ble_error("BLE connection was lost. Reconnecting to the last controller...")
             raise ConnectionLostError("BLE connection was lost. Reconnecting to the last controller...")
+
+    async def _write(self, payload: bytes, description: str, *, quiet: bool = False, stream: bool = False) -> None:
         client = self._client
+        if client is None or self._write_characteristic is None:
+            raise RuntimeError("Connect to the LED strip first.")
+        self._require_open_primary(client)
 
         # Pace discrete commands so cheap controllers don't get them back-to-back
         # (they silently drop or garble those). ``stream`` — not ``quiet`` — is the
@@ -2393,6 +2583,7 @@ class BleController(QObject):
             wait = pacer.reserve()
             if wait > 0:
                 await asyncio.sleep(wait)
+                self._require_open_primary(client)
 
         written_to: list[str] = []
         last_error: Exception | None = None
@@ -2439,12 +2630,14 @@ class BleController(QObject):
             if client is None or client is not self._client:
                 return ConnectionLostError("BLE connection changed during a write.")
             error = await self._write_attempt(characteristic, payload, prefer_response, client=client)
+            if client is not self._client:
+                return ConnectionLostError("BLE connection changed during a write.")
             if error is None:
                 return None
             # Retry with flipped response mode before giving up on this attempt
+            error = await self._write_attempt(characteristic, payload, not prefer_response, client=client)
             if client is not self._client:
                 return ConnectionLostError("BLE connection changed during a write.")
-            error = await self._write_attempt(characteristic, payload, not prefer_response, client=client)
             if error is None:
                 return None
             last_error = error
@@ -2544,7 +2737,11 @@ class BleController(QObject):
                         # A failure is left to the disconnect callback, which
                         # knows whether this link still matters; until then it
                         # is tried once per interval, not in a tight loop.
-                        if self._connection_is_open(client):
+                        streaming = any(
+                            isinstance(conn, DeviceConnection) and conn.client is client and conn.frames.busy()
+                            for conn in self._mirror_connections
+                        )
+                        if not streaming and self._connection_is_open(client):
                             await self._write_attempt(characteristic, payload, False, client=client)
                         self._link_activity[id(client)] = time.monotonic()
             # Always give the loop a turn, whatever the writes above did.

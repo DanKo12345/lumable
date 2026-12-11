@@ -303,6 +303,8 @@ class MusicController(QObject):
     """
 
     color_sampled = Signal(int, int, int)
+    _capture_color = Signal(int, int, int, int)
+    _capture_error = Signal(int, str)
     # One MusicModulationSample. Sent whole rather than as loose numbers so the
     # time and the run cannot be separated from the measurement in transit.
     modulation_sampled = Signal(object)
@@ -346,13 +348,10 @@ class MusicController(QObject):
         # Who is holding the capture open; see acquire().
         self._owners: set[str] = set()
         self._meter = MeterReading()
-        # The session whose capture gave up for good, so the cleanup delivered
-        # afterwards on the GUI thread can tell it from a run started since.
-        self._failed_token = 0
         # A measurement of the room, fed every block while it lasts.
         self._noise_sample: NoiseSample | None = None
-        self.color_sampled.connect(self._engine.set_target)
-        self.failed.connect(self._on_capture_failed)
+        self._capture_color.connect(self._accept_color)
+        self._capture_error.connect(self._on_capture_failed)
 
     def options(self) -> MusicOptions:
         return self._options
@@ -526,12 +525,19 @@ class MusicController(QObject):
             self._thread = None
         return self._thread is None
 
-    def _on_capture_failed(self, _reason: str) -> None:
-        # Delivered on the GUI thread once the capture has given up. Only the
-        # run that failed is cleaned up: a new one may have started since.
-        if self._failed_token == self._session_token:
-            self._owners.clear()
-            self._engine.stop()
+    def _accept_color(self, token: int, red: int, green: int, blue: int) -> None:
+        if token != self._session_token or self._stop.is_set() or not self._engine.is_running():
+            return
+        self._engine.set_target(red, green, blue)
+        self.color_sampled.emit(red, green, blue)
+
+    def _on_capture_failed(self, token: int, reason: str) -> None:
+        # Check at delivery, before either the engine or the UI sees the error.
+        if token != self._session_token or self._stop.is_set():
+            return
+        self._owners.clear()
+        self._engine.stop()
+        self.failed.emit(reason)
 
     def music_report(self) -> MusicSyncReport:
         """Numbers for the diagnostics block. No audio, no device names.
@@ -864,8 +870,7 @@ class MusicController(QObject):
                     ("audio_capture_unavailable", "mic_backend_missing")
                 )
                 if permanent or attempt == len(CAPTURE_RETRY_DELAYS):
-                    self._failed_token = token
-                    self.failed.emit(reason)
+                    self._capture_error.emit(token, reason)
                     return
                 self.recovery_changed.emit(token, True)
                 if self._stop.wait(CAPTURE_RETRY_DELAYS[attempt]):
@@ -929,6 +934,6 @@ class MusicController(QObject):
                 )
                 if self._engine.is_running():
                     red, green, blue = result.rgb
-                    self.color_sampled.emit(red, green, blue)
+                    self._capture_color.emit(token, red, green, blue)
         finally:
             close()

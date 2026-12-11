@@ -64,6 +64,7 @@ def test_reconnect_waits_for_commands_and_respects_stop(cancel_while_waiting):
         controller._shutdown_started = False
         controller._manual_disconnect_requested = False
         controller._reconnect_delay = lambda attempt: 0
+        controller._client = SimpleNamespace(is_connected=True)
         controller._connect = AsyncMock()
         controller._restore_state_after_reconnect = AsyncMock()
         for name in ("reconnect_scheduled", "status_changed", "reconnect_succeeded"):
@@ -118,6 +119,7 @@ def test_disconnect_requested_during_connect_closes_the_late_connection():
 @pytest.mark.parametrize("error", [OSError("adapter gone"), asyncio.CancelledError()])
 def test_failed_or_cancelled_connection_releases_the_client(monkeypatch, error):
     controller = BleController.__new__(BleController)
+    controller._last_scan_results = []
     device = SimpleNamespace(name="strip", address="AA")
     client = SimpleNamespace(connect=AsyncMock(side_effect=error), disconnect=AsyncMock())
     monkeypatch.setattr(module, "BleakScanner", SimpleNamespace(
@@ -138,3 +140,122 @@ def test_connection_loss_is_not_reported_as_a_protocol_mismatch():
     controller._write_to_characteristic = AsyncMock(return_value=ConnectionLostError("lost"))
     with pytest.raises(ConnectionLostError):
         asyncio.run(controller._write(b"frame", "color", stream=True))
+
+
+def test_failed_service_lookup_closes_the_link_and_keeps_the_original_error(monkeypatch):
+    class Client:
+        connect = AsyncMock()
+        disconnect = AsyncMock(side_effect=OSError("cleanup"))
+
+        @property
+        def services(self):
+            raise OSError("services unavailable")
+
+    client = Client()
+    controller = BleController.__new__(BleController)
+    controller._last_scan_results = []
+    device = SimpleNamespace(name="strip", address="AA")
+    monkeypatch.setattr(module, "BleakScanner", SimpleNamespace(find_device_by_address=AsyncMock(return_value=device)))
+    monkeypatch.setattr(module, "BleakClient", lambda *args, **kwargs: client)
+    with pytest.raises(OSError, match="services unavailable"):
+        asyncio.run(controller._establish_connection("AA", None))
+    client.disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize("when", ["initialising", "restoring"])
+def test_a_second_drop_during_reconnect_retries_instead_of_claiming_success(when):
+    async def scenario():
+        controller = BleController.__new__(BleController)
+        controller._operation_lock = asyncio.Lock()
+        controller._shutdown_started = controller._manual_disconnect_requested = False
+        controller._ble_history = []
+        controller._reconnect_delay = lambda attempt: 0
+        attempts, successes = [], []
+        controller.reconnect_scheduled = SimpleNamespace(emit=lambda *args: None)
+        controller.status_changed = SimpleNamespace(emit=lambda *args: None)
+        controller.reconnect_succeeded = SimpleNamespace(emit=lambda address: successes.append(len(attempts)))
+
+        async def connect(address, *, from_reconnect):
+            attempts.append(address)
+            controller._client = SimpleNamespace(is_connected=True)
+            if len(attempts) == 1 and when == "initialising":
+                controller._client = None
+
+        async def restore():
+            assert controller._client is not None
+            if len(attempts) == 1 and when == "restoring":
+                controller._client = None
+
+        controller._connect = connect
+        controller._restore_state_after_reconnect = restore
+        await controller._reconnect("AA")
+        assert attempts == ["AA", "AA"]
+        assert successes == [2]
+
+    asyncio.run(scenario())
+
+
+def test_disposed_winrt_link_triggers_reconnect_before_writing():
+    class Client:
+        @property
+        def is_connected(self):
+            raise OSError("disposed")
+
+    controller = BleController.__new__(BleController)
+    controller._client = Client()
+    controller._ble_history = []
+    controller._write_characteristic = object()
+    retries = []
+    controller._start_reconnect_after_connection_loss = lambda: retries.append(True)
+    with pytest.raises(ConnectionLostError):
+        asyncio.run(controller._write(b"rgb", "colour", stream=True))
+    assert retries == [True]
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_late_write_completion_cannot_confirm_a_lost_connection(fallback):
+    controller = BleController.__new__(BleController)
+    controller._client = object()
+
+    async def write(characteristic, payload, response, **kwargs):
+        if fallback and not response:
+            return OSError("requires response")
+        controller._client = None
+        return None
+
+    controller._write_attempt = write
+    characteristic = SimpleNamespace(properties=["write-without-response"])
+    result = asyncio.run(controller._write_to_characteristic(characteristic, b"colour"))
+    assert isinstance(result, ConnectionLostError)
+
+
+def test_notification_setup_cannot_block_the_command_lock_indefinitely(monkeypatch):
+    controller = BleController.__new__(BleController)
+    controller._ble_history = []
+    controller._driver = SimpleNamespace(state_notify_uuids=["fff4"])
+    characteristic = SimpleNamespace(uuid="fff4", properties=["notify"])
+    service = SimpleNamespace(characteristics=[characteristic])
+
+    async def stuck(*args):
+        await asyncio.Event().wait()
+
+    client = SimpleNamespace(services=[service], start_notify=AsyncMock(side_effect=stuck))
+    monkeypatch.setattr(module, "WRITE_TIMEOUT_SECONDS", 0.02)
+    assert not asyncio.run(asyncio.wait_for(controller._listen_for_state(client), 1))
+    client.start_notify.assert_awaited_once()
+    assert controller._ble_history[-1]["event"] == "state_listen_failed"
+
+
+def test_switch_ignores_a_disconnect_callback_during_mirror_teardown():
+    controller = BleController.__new__(BleController)
+    controller._shutdown_started = controller._manual_disconnect_requested = False
+    controller._reconnect_task = None
+    controller._mirror_connections = []
+    controller._client = client = SimpleNamespace(disconnect=AsyncMock())
+    controller.connected_changed = controller.status_changed = SimpleNamespace(emit=lambda *args: None)
+    retries = []
+    controller._start_reconnect_after_connection_loss = lambda: retries.append(True)
+    controller._disconnect_all_mirrors = AsyncMock(side_effect=lambda: controller._on_unexpected_disconnect(client))
+    asyncio.run(controller._disconnect())
+    assert not retries
+    client.disconnect.assert_awaited_once()

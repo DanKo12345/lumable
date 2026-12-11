@@ -15,7 +15,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from app.ble import BleController
+from app.ble import BleController, DeviceConnection
 from app.ble_routing import swap_primary
 
 
@@ -30,7 +30,7 @@ class _Client:
 
 
 def _conn(address: str, name: str = ""):
-    return SimpleNamespace(
+    return DeviceConnection(
         address=address,
         client=_Client(),
         device=SimpleNamespace(address=address, name=name or address),
@@ -113,6 +113,37 @@ def test_promoting_an_unknown_address_changes_nothing() -> None:
     assert controller.mirror_addresses() == ["CC:DD"]
     assert old.client.disconnected is False
     assert emitted == []
+
+
+@pytest.mark.parametrize("lost", ["old", "new", "other"])
+def test_dropped_link_is_not_resurrected_while_waiting_to_promote(lost):
+    async def scenario():
+        old, new, other = _conn("AA"), _conn("BB"), _conn("CC")
+        controller, emitted = _controller(old, [new, other])
+        controller._shutdown_started = False
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def finish_frame():
+            started.set()
+            await finish.wait()
+            if lost == "old":
+                controller._client = None
+            else:
+                controller._on_unexpected_disconnect((new if lost == "new" else other).client)
+
+        new.frames.offer(finish_frame)
+        await asyncio.wait_for(started.wait(), 1)
+        finish.set()
+        await controller._promote_mirror("BB")
+        if lost == "other":
+            assert controller._client is new.client
+            assert controller.mirror_addresses() == ["AA"]
+        else:
+            assert controller._client is (None if lost == "old" else old.client)
+            assert not any(event[0] == "primary" for event in emitted)
+
+    asyncio.run(scenario())
 
 
 def test_swap_primary_helper_parks_the_old_primary_last() -> None:

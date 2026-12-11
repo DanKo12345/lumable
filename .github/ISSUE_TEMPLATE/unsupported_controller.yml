@@ -20,7 +20,7 @@ body:
     attributes:
       label: LumaBLE version
       description: Please try the newest release before reporting the controller.
-      placeholder: "For example: 0.4.0 beta"
+      placeholder: "For example: 0.4.7 beta"
     validations:
       required: true
   - type: input
@@ -52,7 +52,7 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics report
-      description: Scan once, then open Settings → Diagnostics and click Export diagnostics or Copy diagnostics. The report also records plausible controllers that were not recognised.
+      description: Scan, select the controller, click Check my strip, then Save strip report. For older versions, use Export diagnostics in Settings → Diagnostics.
       placeholder: Paste the report here, or attach the exported .txt file.
     validations:
       required: true

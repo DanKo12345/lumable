@@ -91,11 +91,10 @@ def test_edition_badge_shows_free_and_pro(monkeypatch) -> None:
         app.processEvents()
 
 
-def test_motion_combo_applies_and_persists_the_selected_mode(monkeypatch, preserve_motion_policy) -> None:
+def test_motion_combo_applies_and_persists_the_selected_mode(preserve_motion_policy) -> None:
     from app.motion_policy import motion_policy
+    from app.storage import load_settings
 
-    saved: dict = {}
-    monkeypatch.setattr("app.main_window.save_settings", lambda settings: saved.update(settings))
     motion_policy.set_provider(None)
 
     app = QApplication.instance() or QApplication([])
@@ -108,7 +107,8 @@ def test_motion_combo_applies_and_persists_the_selected_mode(monkeypatch, preser
         assert motion_policy.mode == "reduced"
         assert motion_policy.reduced is True
         assert window._settings["motion_mode"] == "reduced"
-        assert saved.get("motion_mode") == "reduced"
+        assert window._settings_writer.wait(2)
+        assert load_settings().get("motion_mode") == "reduced"
     finally:
         window._ble.shutdown()
         window.close()

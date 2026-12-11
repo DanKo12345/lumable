@@ -432,6 +432,7 @@ def test_the_saved_mode_comes_back_through_the_settings_file(window) -> None:
 
     _click_second_segment(window.fusion_mode_segment)
 
+    assert window._settings_writer.wait(2)
     reloaded = load_settings()
 
     assert reloaded.get("fusion", {}).get("mode") == "screen_music", (

@@ -1161,6 +1161,8 @@ def save_settings(settings: dict[str, Any]) -> None:
         if not locked:
             raise TimeoutError("settings file is busy")
 
+        if _writes_frozen:
+            return
         payload = json.loads(json.dumps(settings))
         if SETTINGS_PATH.exists():
             # Power is runtime state shared with the headless automation process.
@@ -1173,7 +1175,7 @@ def save_settings(settings: dict[str, Any]) -> None:
         _write_json(SETTINGS_PATH, payload)
 
 
-def update_settings(mutate: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+def update_settings(mutate: Callable[[dict[str, Any]], None], *, path: Path | None = None) -> dict[str, Any]:
     """Change a few keys of the stored settings, without a stale full snapshot.
 
     Read and write happen inside one lock, so a headless automation run that only
@@ -1185,14 +1187,19 @@ def update_settings(mutate: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
     ``load_settings``/``save_settings``: those take the same lock, and a second
     handle on it in this process would wait for the one we are already holding.
     """
+    settings_path = SETTINGS_PATH if path is None else path
+    lock_path = _settings_lock_path() if path is None else settings_path.with_suffix(settings_path.suffix + ".lock")
     if _writes_frozen:
-        return validate_settings(_read_json(SETTINGS_PATH, DEFAULT_SETTINGS))
-    with file_lock(_settings_lock_path(), timeout=SETTINGS_LOCK_TIMEOUT_SECONDS) as locked:
+        return validate_settings(_read_json(settings_path, DEFAULT_SETTINGS))
+    with file_lock(lock_path, timeout=SETTINGS_LOCK_TIMEOUT_SECONDS) as locked:
         if not locked:
             raise TimeoutError("settings file is busy")
-        settings = validate_settings(_read_json(SETTINGS_PATH, DEFAULT_SETTINGS))
+        settings = validate_settings(_read_json(settings_path, DEFAULT_SETTINGS))
+        if _writes_frozen:
+            # Backup restore may have replaced the file while this writer waited.
+            return settings
         mutate(settings)
-        _write_json(SETTINGS_PATH, settings)
+        _write_json(settings_path, settings)
         return settings
 
 

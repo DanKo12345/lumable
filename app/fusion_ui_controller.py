@@ -22,7 +22,6 @@ from PySide6.QtCore import QObject, QTimer
 
 from app.feature_gate import can_use
 from app.fusion_coordinator import FusionCoordinator
-from app.storage import save_settings
 
 SCREEN = "screen"
 SCREEN_MUSIC = "screen_music"
@@ -126,7 +125,7 @@ class FusionUiController:
         if not isinstance(host._settings, dict):
             return
         host._settings["fusion"] = {"mode": self._mode}
-        save_settings(host._settings)
+        host._queue_preferences("fusion")
 
     # ── where a start would send its colours ──────────────────────────
     def intended_target(self, mode: str | None = None) -> str:

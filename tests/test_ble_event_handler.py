@@ -161,6 +161,10 @@ class FakeHost:
     logs_toggle_button: FakeButton = field(default_factory=FakeButton)
     quick_refresh_count: int = 0
     effect_refresh_count: int = 0
+    queued: list[dict[str, Any]] = field(default_factory=list)
+
+    def _queue_preferences(self, *keys: str) -> None:
+        self.queued.append({key: self._settings[key] for key in keys})
 
     def _tr(self, key: str, **kwargs: object) -> str:
         if kwargs:
@@ -471,9 +475,7 @@ def test_populate_devices_handles_empty_result() -> None:
     assert host.disconnect_button.visible is False
 
 
-def test_connected_changed_saves_address_and_refreshes_ui(monkeypatch) -> None:
-    saved: list[dict[str, Any]] = []
-    monkeypatch.setattr(ble_event_handler, "save_settings", lambda settings: saved.append(dict(settings)))
+def test_connected_changed_saves_address_and_refreshes_ui() -> None:
     host = FakeHost(
         _devices=[{"address": "AA:BB:CC:DD:EE:FF"}],
         _settings={"trusted_device_addresses": ["AA:BB:CC:DD:EE:FF"]},
@@ -493,12 +495,10 @@ def test_connected_changed_saves_address_and_refreshes_ui(monkeypatch) -> None:
     assert host.effect_refresh_count == 1
     assert host.quick_refresh_count == 1
     assert host._settings["last_device_address"] == "AA:BB:CC:DD:EE:FF"
-    assert saved[-1]["last_device_address"] == "AA:BB:CC:DD:EE:FF"
+    assert host.queued[-1]["last_device_address"] == "AA:BB:CC:DD:EE:FF"
 
 
-def test_connected_changed_saves_device_name_when_known(monkeypatch) -> None:
-    saved: list[dict[str, Any]] = []
-    monkeypatch.setattr(ble_event_handler, "save_settings", lambda settings: saved.append(dict(settings)))
+def test_connected_changed_saves_device_name_when_known() -> None:
     host = FakeHost(
         _devices=[{"name": "ELK-BLEDOM", "address": "AA:BB:CC:DD:EE:FF"}],
         # An already-chosen strip coming back. What a *newly* chosen one does,
@@ -512,8 +512,28 @@ def test_connected_changed_saves_device_name_when_known(monkeypatch) -> None:
     assert host._settings["last_device_address"] == "AA:BB:CC:DD:EE:FF"
     assert host._settings["last_device_name"] == "ELK-BLEDOM"
     assert host.last_device_label.text == "device.last:name=ELK-BLEDOM,address=AA:BB:CC:DD:EE:FF"
-    assert saved[-1]["last_device_address"] == "AA:BB:CC:DD:EE:FF"
-    assert saved[-1]["last_device_name"] == "ELK-BLEDOM"
+    assert host.queued[-1]["last_device_address"] == "AA:BB:CC:DD:EE:FF"
+    assert host.queued[-1]["last_device_name"] == "ELK-BLEDOM"
+
+
+def test_new_strip_without_a_name_does_not_inherit_the_old_name_or_block_the_window(monkeypatch):
+    def unexpected_save(settings):
+        raise AssertionError("blocking save on the UI thread")
+
+    monkeypatch.setattr(ble_event_handler, "save_settings", unexpected_save)
+    address = "11:22:33:44:55:66"
+    host = FakeHost(_settings={"last_device_address": "AA:BB:CC:DD:EE:FF", "last_device_name": "Bedroom"})
+    handler = BleEventHandler(host)
+    handler._pending_trusted_primary = address
+    handler.on_connected_changed(True, address)
+    handler.on_connected_changed(False, "")
+    handler.on_connected_changed(True, address)
+    assert host.queued == [{
+        "trusted_device_addresses": [address],
+        "last_device_address": address,
+        "last_device_name": "",
+    }]
+    assert "Bedroom" not in host.last_device_label.text
 
 
 def test_connected_changed_fills_combo_when_connected_without_scan(monkeypatch) -> None:
@@ -546,6 +566,7 @@ def test_connected_changed_disconnected_state_does_not_save(monkeypatch) -> None
     assert host.disconnect_button.visible is False
     assert host.logs_toggle_button.visible is False
     assert saved == []
+    assert not host.queued
 
 
 def test_show_error_clears_connection_in_progress() -> None:
@@ -642,9 +663,7 @@ class FakeSceneUi:
         self.refreshed += 1
 
 
-def test_primary_changed_saves_the_new_main_strip(monkeypatch) -> None:
-    saved: list[dict[str, Any]] = []
-    monkeypatch.setattr(ble_event_handler, "save_settings", lambda settings: saved.append(dict(settings)))
+def test_primary_changed_saves_the_new_main_strip() -> None:
     host = FakeHost(
         _ble=PromoteBle(["AA:BB:CC:DD:EE:FF"]),
         _settings={"last_device_address": "AA:BB:CC:DD:EE:FF", "last_device_name": "Desk"},
@@ -665,7 +684,7 @@ def test_primary_changed_saves_the_new_main_strip(monkeypatch) -> None:
 
     assert host._settings["last_device_address"] == "11:22:33:44:55:66"
     assert host._settings["last_device_name"] == "TV"
-    assert saved and saved[-1]["last_device_address"] == "11:22:33:44:55:66"
+    assert host.queued[0]["last_device_address"] == "11:22:33:44:55:66"
     assert host.last_device_label.text == "device.last:name=TV,address=11:22:33:44:55:66"
     assert host.device_status_hint.text == "TV"
     assert address_of(host.device_combo.currentData()) == "11:22:33:44:55:66"
@@ -769,10 +788,9 @@ def test_primary_changed_ignores_an_empty_address(monkeypatch) -> None:
     assert saved == []
 
 
-def test_primary_change_survives_a_restart(monkeypatch) -> None:
+def test_primary_change_survives_a_restart() -> None:
     """After a swap the app must autoconnect to the new main strip."""
     stored: dict[str, Any] = {}
-    monkeypatch.setattr(ble_event_handler, "save_settings", lambda settings: stored.update(settings))
     host = FakeHost(
         _ble=PromoteBle(["AA:BB:CC:DD:EE:FF"]),
         _settings={"last_device_address": "AA:BB:CC:DD:EE:FF", "last_device_name": "Desk"},
@@ -780,6 +798,8 @@ def test_primary_change_survives_a_restart(monkeypatch) -> None:
     BleEventHandler(host).on_primary_changed("11:22:33:44:55:66", "TV")
 
     # Fresh launch reading the persisted settings.
+    for changes in host.queued:
+        stored.update(changes)
     restarted = FakeHost(_ble=PromoteBle([]), _settings=dict(stored))
     restarted_handler = BleEventHandler(restarted)
     restarted_handler._sync_last_device_hint()

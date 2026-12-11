@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/DanKo12345/lumable/releases">
-    <img alt="Download LumaBLE 0.4.6 beta for Windows" src="https://img.shields.io/badge/Download_for_Windows-0.4.6_beta-2f78d4?style=for-the-badge&logo=windows11&logoColor=white">
+    <img alt="Download LumaBLE 0.4.7 beta for Windows" src="https://img.shields.io/badge/Download_for_Windows-0.4.7_beta-2f78d4?style=for-the-badge&logo=windows11&logoColor=white">
   </a>
 </p>
 
@@ -36,7 +36,7 @@ playing, and switches scenes by itself when you open a game.
 
 No hub, no bridge, no account. The controller you already own, driven from the desktop.
 
-![Screen and music preview in LumaBLE 0.4.4](docs/images/lumable-screen-preview-0.4.4-dark.png)
+![Screen and music preview in LumaBLE](docs/images/lumable-screen-preview-0.4.4-dark.png)
 
 *Screen + music preview. The colours shown here are illustrative; no strip or audio device was connected.*
 
@@ -45,6 +45,8 @@ No hub, no bridge, no account. The controller you already own, driven from the d
 
 ## Highlights
 
+- **Check my strip**: inspect one controller and save a report without Bluetooth addresses
+  or nearby devices. On a connected Govee H617A, you can also check for a visible colour change.
 - **Direct light control** — RGB, brightness, colour temperature, power and a HEX/HSV picker.
 - **Scenes and effects** — reusable scenes, quick modes, controller effects and app-rendered animations.
 - **Screen + music** — keep the screen's colour while music adds brightness and stronger beat pulses.
@@ -65,7 +67,7 @@ No hub, no bridge, no account. The controller you already own, driven from the d
 
 ### Music reaction
 
-![Music reaction and frequency meters in LumaBLE 0.4.4](docs/images/lumable-music-0.4.4-dark.png)
+![Music reaction and frequency meters in LumaBLE](docs/images/lumable-music-0.4.4-dark.png)
 
 *Demonstration device and frequency levels in a temporary profile; no audio or Bluetooth connection was opened.*
 
@@ -107,6 +109,8 @@ experimental; a report of what works and what does not is very welcome.
 - ELK-BLEDOB, ELK-BLEDOM0E, ELK-BLEDDM, ELK-LAMPL, ELK-BULB, MELK, JACKYLED, XROCKER and LEDBLE, each
   with its own command bytes.
 - Other Govee H6xxx lights over Bluetooth: power, brightness and whole-strip colour.
+- Zengge LEDnetWF Mini RGB (legacy product 0x33, protocol versions 5 and 6): power,
+  whole-strip colour and brightness. Scan first so LumaBLE can verify the model.
 - Reading back the state of Triones and Magic Home controllers, and the white LED of those that
   report one (RGBW or RGB/W).
 
@@ -114,15 +118,14 @@ experimental; a report of what works and what does not is very welcome.
 
 - **BanlanX SP630E** — LumaBLE identifies it from its advertisement, but does not send it commands.
   The command protocol has not been verified against real hardware yet. Select it and use
-  **Check** to run a read-only look at what it offers, then save the **BLE scan report** from
-  Diagnostics and attach it to
+  **Check my strip** for a read-only inspection, then **Save strip report** and attach it to
   [issue #2](https://github.com/DanKo12345/lumable/issues/2).
-- **Zengge LEDnetWF** — named from its advertisement. These controllers use several protocols that
-  differ by product, so LumaBLE does not send them commands yet.
+- **Other Zengge LEDnetWF models**: LumaBLE recognises the family but does not send commands.
 
 ### Reporting a controller LumaBLE does not know
 
-Run a scan, then **Diagnostics → BLE scan report**. The file records what every nearby device
+Scan, select the controller, then choose **Check my strip** and **Save strip report**.
+For a more detailed scan, use **Diagnostics → BLE scan report**. That file records what every nearby device
 broadcast — including devices filtered out of the visible list, which is where an unrecognised
 controller ends up. It can contain technical identifiers inside the advertised payloads, so have a
 look before posting it publicly.
@@ -134,6 +137,7 @@ is missing, use the
 ## Build From Source
 
 LumaBLE targets Python 3.11 on Windows.
+See the [architecture map](docs/architecture.md) for the UI, settings, and Bluetooth paths.
 
 ```powershell
 py -3.11 -m venv .venv311
@@ -169,4 +173,4 @@ support.
 
 Author: `dollza`
 
-Current release: `0.4.6 beta`
+Current release: `0.4.7 beta`

@@ -427,6 +427,7 @@ def test_the_window_moves_onto_the_migrated_engine(monkeypatch) -> None:
 
         # And the copy the window saves on the way out keeps the migration.
         window._save_window_settings()
+        assert window._settings_writer.wait(2)
         assert storage.load_settings()["automations"]["rules"], "closing wiped the migration"
     finally:
         window._ble.shutdown()
@@ -465,6 +466,7 @@ def test_a_noop_migration_marker_survives_the_window_closing(monkeypatch) -> Non
         assert window._settings["automations"]["migrated_version"] == 1
 
         window._save_window_settings()
+        assert window._settings_writer.wait(2)
         assert storage.load_settings()["automations"]["migrated_version"] == 1
     finally:
         window._ble.shutdown()
@@ -495,6 +497,7 @@ def test_finished_legacy_cleanup_is_not_resurrected_on_close(monkeypatch) -> Non
         assert window._settings["automations"]["legacy_cleanup_pending"] is False
 
         window._save_window_settings()
+        assert window._settings_writer.wait(2)
         assert storage.load_settings()["automations"]["legacy_cleanup_pending"] is False
     finally:
         window._ble.shutdown()

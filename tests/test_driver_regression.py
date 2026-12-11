@@ -13,6 +13,7 @@ import pytest
 pytest.importorskip("bleak")
 
 from app.ble_drivers import DRIVERS, get_driver_by_id
+from app.ble_drivers.zengge_mini_rgb import ZenggeMiniRGBDriver
 from app.driver_capabilities import capabilities_for
 
 MAX_PAYLOAD_BYTES = 64
@@ -100,10 +101,18 @@ def test_speed_support_is_backed_by_a_real_command(driver) -> None:
 
 @pytest.mark.parametrize("driver", DRIVERS, ids=lambda d: d.id)
 def test_payload_building_is_deterministic(driver) -> None:
-    # Same request twice must give the same bytes; drivers keep per-connection
-    # state, and a hidden dependency on it would make commands unrepeatable.
-    assert _payload_list(driver.color_payloads(12, 34, 56)) == _payload_list(driver.color_payloads(12, 34, 56))
-    assert _payload_list(driver.power_payloads(True)) == _payload_list(driver.power_payloads(True))
+    # Compare both commands at unchanged device settings; transport sequencing
+    # is allowed to change without changing the command.
+    driver = type(driver)()
+    for build in (lambda: driver.color_payloads(12, 34, 56), lambda: driver.power_payloads(True)):
+        first, second = _payload_list(build()), _payload_list(build())
+        if isinstance(driver, ZenggeMiniRGBDriver):
+            assert len(first) == len(second) == 1
+            a, b = first[0], second[0]
+            assert b[1] == (a[1] + 1) & 0xFF
+            assert a[:1] == b[:1] and a[2:] == b[2:]
+        else:
+            assert first == second
 
 
 @pytest.mark.parametrize("driver", DRIVERS, ids=lambda d: d.id)

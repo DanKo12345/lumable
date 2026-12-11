@@ -53,6 +53,7 @@ class ScreenSample:
     frame_id: int = 0
     zones: tuple[RGB, RGB] | None = None
     raw_zones: tuple[RGB, RGB] | None = None
+    raw_rgb: RGB | None = None
 
 
 class _CaptureError(Exception):
@@ -85,7 +86,7 @@ class AmbientController(QObject):
     # is the one writing to the strip — that is what lets a composer use the
     # screen as a base while something else owns the output.
     screen_sampled = Signal(object)
-    preview_sampled = Signal(int, int, int, int, int, int)      # raw rgb, final rgb → UI preview
+    _capture_error = Signal(object, str)
     failed = Signal(str)
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -97,6 +98,7 @@ class AmbientController(QObject):
         self._options = AmbientOptions()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._session_lock = threading.Lock()
         self._metrics = LiveSyncMetrics()
         self._token = 0
         # The last completed frame as one record: the options that produced it
@@ -116,6 +118,7 @@ class AmbientController(QObject):
         self._registering: tuple[int, int] | None = None
         self._held: bool | None = None
         self.color_sampled.connect(self._accept_sample)
+        self._capture_error.connect(self._deliver_error)
         self._engine.frame_coalesced.connect(self._on_frame_coalesced)
 
     def options(self) -> AmbientOptions:
@@ -174,7 +177,10 @@ class AmbientController(QObject):
         if sink is not None:
             self._engine.set_smoothing(1.0)
             self._engine.start(self._deliver, initial=initial, labelled_sink=True)
-        self._stop.clear()
+        # A failed worker may have exited before Qt delivers its error. Even
+        # without an explicit stop, the next run needs a distinct identity.
+        if self._thread is not None or self._stop.is_set():
+            self._stop = threading.Event()
         # Opened before the thread exists, so the very first frame already has a
         # session to belong to. The previous run's sample goes with it: a session
         # that fails before its first frame must not show the colour of the last
@@ -182,24 +188,25 @@ class AmbientController(QObject):
         self._last_sample = None
         self._token = self._metrics.start(time.monotonic())
         thread = threading.Thread(
-            target=self._run, args=(initial, self._token), name="AmbientCapture", daemon=True
+            target=self._run, args=(initial, self._token, self._stop), name="AmbientCapture", daemon=True
         )
         self._thread = thread
         thread.start()
 
     def stop(self) -> None:
-        self._stop.set()
-        thread = self._thread
-        self._thread = None
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=1.5)
+        # A grab may still be blocked in the display driver. Never wait for it
+        # on the GUI thread or reuse its stop event for the next run.
+        with self._session_lock:
+            self._stop.set()
+            self._stop = threading.Event()
+            self._thread = None
         self._engine.stop()
-        # Closed last, after the capture thread has been asked to stop and given
-        # time to. The join has a timeout and so guarantees nothing; what makes a
-        # straggling frame harmless is the token check in _accept_sample, not the
-        # order here.
         self._metrics.stop(time.monotonic())
         self._token = 0
+
+    def _deliver_error(self, stop: threading.Event, reason: str) -> None:
+        if stop is self._stop:
+            self.failed.emit(reason)
 
     def live_sync_report(self) -> LiveSyncReport:
         """The current session's numbers, or the last finished one's."""
@@ -334,12 +341,13 @@ class AmbientController(QObject):
     def last_stream_error(self) -> str:
         return self._engine.last_error()
 
-    def _run(self, initial: tuple[int, int, int], token: int) -> None:
+    def _run(self, initial: tuple[int, int, int], token: int, stop: threading.Event | None = None) -> None:
+        stop = self._stop if stop is None else stop
         try:
             import mss
         except Exception as exc:
             self._metrics.capture_failed(token, time.monotonic())
-            self.failed.emit(f"screen_capture_unavailable: {exc}")
+            self._capture_error.emit(stop, f"screen_capture_unavailable: {exc}")
             return
         try:
             # The temporal filter lives on the capture thread and is seeded with
@@ -360,7 +368,7 @@ class AmbientController(QObject):
                 raise _CaptureError(str(exc)) from exc
             with session as sct:
                 monitors = sct.monitors
-                while not self._stop.is_set():
+                while not stop.is_set():
                     options = self._options
                     if options is not applied:
                         resolved = resolve_configs(
@@ -380,6 +388,8 @@ class AmbientController(QObject):
                     except Exception as exc:
                         raise _CaptureError(str(exc)) from exc
 
+                    if stop is not self._stop:
+                        return
                     now = time.monotonic()
                     self._metrics.frame_captured(token, now)
                     dt = now - prev_t
@@ -388,20 +398,28 @@ class AmbientController(QObject):
                     # ~2500 samples on a 2-D grid regardless of resolution: a full
                     # pass in pure Python holds the GIL and stalls the UI thread.
                     sample = replace(resolved.sample, sample_step=sample_step_for(shot.width, shot.height))
+                    # MSS exposes the same BGRA bytes through raw without making
+                    # a full-screen copy. Consume them before the next grab.
+                    pixels = getattr(shot, "raw", None)
+                    if pixels is None:
+                        pixels = shot.bgra
                     raw_zones = zones = None
                     if options.two_zones:
-                        raw_zones = extract_zones(shot.bgra, shot.width, shot.height, sample)
+                        raw_zones = extract_zones(pixels, shot.width, shot.height, sample)
                         zones = (
                             self._shape_sample(raw_zones[0], resolved.shape, left_temporal, dt),
                             self._shape_sample(raw_zones[1], resolved.shape, right_temporal, dt),
                         )
                         raw, final = raw_zones[0], zones[0]
                     else:
-                        raw = extract_color(shot.bgra, shot.width, shot.height, sample)
+                        raw = extract_color(pixels, shot.width, shot.height, sample)
                         final = self._shape_sample(raw, resolved.shape, temporal, dt)
                     # One assignment: the options in scope are the ones this
                     # frame was made with, whatever the user has changed since.
-                    self._last_sample = (options, raw, final, raw_zones, zones)
+                    with self._session_lock:
+                        if stop is not self._stop:
+                            return
+                        self._last_sample = (options, raw, final, raw_zones, zones)
                     # Grab and colour work only: the wait between frames and
                     # everything BLE stay out, or a slow strip would read as slow
                     # code and the worst-frame figure would point at the wrong end.
@@ -409,9 +427,6 @@ class AmbientController(QObject):
                     frame_id = self._metrics.frame_processed(
                         token, done, frame_ms=(done - frame_started) * 1000.0
                     )
-                    # Only the final colour reaches BLE; the preview shows both.
-                    if zones is None:
-                        self.preview_sampled.emit(*raw, *final)
                     self.screen_sampled.emit(
                         ScreenSample(
                             session_token=token,
@@ -423,6 +438,7 @@ class AmbientController(QObject):
                             frame_id=frame_id,
                             zones=zones,
                             raw_zones=raw_zones,
+                            raw_rgb=raw,
                         )
                     )
                     if self._engine.is_running():
@@ -442,16 +458,18 @@ class AmbientController(QObject):
                         # burst at the strip and then stall again.
                         next_frame = time.monotonic()
                         delay = _CATCH_UP_YIELD
-                    self._stop.wait(delay)
+                    stop.wait(delay)
         except _CaptureError as exc:  # the screen refused to be read
             self._metrics.capture_failed(token, time.monotonic())
-            self.failed.emit(str(exc))
+            if stop is self._stop:
+                self._capture_error.emit(stop, str(exc))
         except Exception as exc:  # our own colour code raised
             # Not charged to capture: a bug in the filter or the colour maths
             # reported as "screen capture failed" sends everyone looking at
             # drivers and permissions instead of at this application.
             self._metrics.processing_failed(token, time.monotonic())
-            self.failed.emit(str(exc))
+            if stop is self._stop:
+                self._capture_error.emit(stop, str(exc))
 
     @staticmethod
     def _shape_sample(raw, shape, temporal, dt):

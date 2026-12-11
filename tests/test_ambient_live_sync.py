@@ -153,6 +153,100 @@ def _install_fake_mss(monkeypatch, factory) -> None:
     monkeypatch.setitem(sys.modules, "mss", module)
 
 
+@pytest.mark.parametrize("zones", [False, True])
+def test_capture_reads_the_original_frame_without_a_full_copy(monkeypatch, zones):
+    class Shot:
+        width = height = 4
+        raw = bytearray((40, 80, 120, 255)) * 16
+
+        @property
+        def bgra(self):
+            raise AssertionError("unnecessary copy")
+
+    class Session(_FakeSct):
+        def grab(self, region):
+            self._stop.set()
+            return Shot()
+
+    controller = AmbientController()
+    controller.configure(two_zones=zones)
+    session = Session(1, controller._stop)
+    _install_fake_mss(monkeypatch, lambda: session)
+    frames = []
+    controller.screen_sampled.connect(frames.append)
+    controller._run((0, 0, 0), controller._metrics.start(0.0))
+    assert len(frames) == 1
+    assert frames[0].raw_rgb == (120, 80, 40)
+    assert frames[0].raw_zones == (((120, 80, 40),) * 2 if zones else None)
+
+
+@pytest.mark.parametrize("raise_error", [False, True])
+def test_restart_does_not_wait_for_or_revive_a_blocked_grab(monkeypatch, raise_error):
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    controller = AmbientController()
+    started, release = threading.Event(), threading.Event()
+    errors = []
+    controller.failed.connect(errors.append)
+
+    class Blocked(_FakeSct):
+        def grab(self, region):
+            started.set()
+            if not release.wait(5) or raise_error:
+                raise OSError("old monitor")
+            return _FakeShot()
+
+    _install_fake_mss(monkeypatch, lambda: Blocked(1, controller._stop))
+    controller.start_listening()
+    first = controller._thread
+    try:
+        assert started.wait(2)
+        with monkeypatch.context() as patch:
+            patch.setattr(first, "join", lambda **kwargs: pytest.fail("the UI waited for capture"))
+            controller.stop()
+        second = _FakeSct(1, controller._stop)
+        _install_fake_mss(monkeypatch, lambda: second)
+        controller.start_listening()
+        controller._thread.join(timeout=2)
+        assert second.grabs == 1
+        before = controller._last_sample
+        assert before is not None
+        release.set()
+        first.join(timeout=2)
+        assert not first.is_alive()
+        QCoreApplication.sendPostedEvents(controller, QEvent.Type.MetaCall)
+        assert not errors
+        assert controller._last_sample is before
+    finally:
+        controller.stop()
+        release.set()
+        first.join(timeout=2)
+
+
+def test_restart_before_a_queued_capture_error_is_delivered(monkeypatch):
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    def failed_open():
+        raise OSError("old monitor")
+
+    controller = AmbientController()
+    errors = []
+    controller.failed.connect(errors.append)
+    _install_fake_mss(monkeypatch, failed_open)
+    try:
+        controller.start_listening()
+        controller._thread.join(timeout=2)
+        assert controller.live_sync_report().session.capture_errors == 1
+        _install_fake_mss(monkeypatch, lambda: _FakeSct(1, controller._stop))
+        controller.start_listening()
+        controller._thread.join(timeout=2)
+        QCoreApplication.sendPostedEvents(controller, QEvent.Type.MetaCall)
+        assert controller.live_sync_report().session.processed == 1
+        assert errors == []
+    finally:
+        controller.stop()
+
+
 def test_the_capture_loop_counts_every_frame_it_produces(monkeypatch) -> None:
     controller = AmbientController()
     sct = _FakeSct(frames=5, stop_event=controller._stop)

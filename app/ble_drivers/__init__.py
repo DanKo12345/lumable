@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -10,6 +11,7 @@ from app.ble_drivers.govee_ble import GoveeBleDriver
 from app.ble_drivers.govee_h617a import GoveeH617ADriver
 from app.ble_drivers.magic_home import MagicHomeDriver
 from app.ble_drivers.triones import TrionesDriver
+from app.ble_drivers.zengge_mini_rgb import ZenggeMiniRGBDriver
 from app.protocol_probe import DeviceProfile, DriverProfile, ProbeCandidate, rank_candidates
 
 _GOVEE_H617A = GoveeH617ADriver()
@@ -20,6 +22,7 @@ _DRIVER_INSTANCES: tuple[LedBleDriver, ...] = (
     BanlanxDriver(),
     MagicHomeDriver(),
     TrionesDriver(),
+    ZenggeMiniRGBDriver(),
     # Last: it claims Govee names only, and never the H617A.
     GoveeBleDriver(),
 )
@@ -36,6 +39,8 @@ def get_driver_by_id(driver_id: str | None) -> LedBleDriver | None:
 
 
 def detect_scan_driver(name: str, service_uuids: Iterable[str]) -> LedBleDriver | None:
+    if is_recognised_only_name(name):
+        return None
     normalized_service_uuids = {normalize_uuid(uuid) for uuid in service_uuids}
     for driver in DRIVERS:
         if driver.matches_scan(name, normalized_service_uuids):
@@ -86,7 +91,7 @@ def probe_driver_candidates(name: str, services: Iterable[Any]) -> list[ProbeCan
     inspection only (no writes). Empty when nothing is a confident-enough guess."""
     from app.protocol_probe import OFFER_THRESHOLD
 
-    if _GOVEE_H617A.matches_scan(name, ()):
+    if _GOVEE_H617A.matches_scan(name, ()) or is_recognised_only_name(name):
         return []
     return rank_candidates(
         _driver_profiles(),
@@ -96,6 +101,8 @@ def probe_driver_candidates(name: str, services: Iterable[Any]) -> list[ProbeCan
 
 
 def detect_connected_driver(name: str, services: Iterable[Any], preferred_id: str | None = None) -> LedBleDriver | None:
+    if is_recognised_only_name(name):
+        return None
     if _GOVEE_H617A.matches_scan(name, ()):
         # Do not fall back to a legacy driver on a known model with unexpected GATT.
         return _GOVEE_H617A if _GOVEE_H617A.matches_services(name, services) else None
@@ -108,3 +115,10 @@ def detect_connected_driver(name: str, services: Iterable[Any], preferred_id: st
         if driver.matches_services(name, services):
             return driver
     return None
+
+
+def is_recognised_only_name(name: str) -> bool:
+    name = name.strip().lower()
+    return bool(re.search(r"(?:^|[^a-z0-9])sp630e(?:$|[^a-z0-9])", name)) or name.startswith(
+        ("lednetwf", "zengge lednetwf", "iotwf", "iotb")
+    )

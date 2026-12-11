@@ -2,6 +2,38 @@
 
 All notable changes to LumaBLE will be documented here.
 
+## [0.4.7] - 2026-12-11
+
+Check a single strip and share its compatibility report without listing nearby devices.
+Screen Sync now does less work per frame, and Bluetooth reconnects are more reliable.
+
+### Added
+
+- Check my strip: inspect only the chosen controller and save a report without
+  Bluetooth addresses or nearby devices. A connected H617A can show a brief
+  test colour when its steady colour and brightness can be read back.
+- Experimental control for legacy Zengge LEDnetWF Mini RGB (product 0x33, BLE 5/6):
+  power, whole-strip colour and brightness through RGB scaling. Other LEDnetWF
+  variants remain recognised without control.
+
+### Changed
+
+- Screen Sync samples the captured pixels directly and reuses edge weights across
+  rows and columns. Stopping sync no longer waits for a slow screen capture.
+
+### Fixed
+
+- A second drop during reconnect now triggers another attempt. Failed setup releases
+  the Bluetooth client, and a slow notification subscription no longer blocks controls indefinitely.
+- Switching the main strip no longer brings back a disconnected extra. Remembering a
+  strip runs in the background, and a new unnamed strip no longer inherits the previous name.
+- Late colours and errors from a previous screen or audio source no longer affect a new session.
+- The SP630E is recognised without attempting to drive it with older BanlanX commands.
+- Saving appearance, music and screen preferences no longer pauses the window while an automation holds the settings file.
+- A slow write on one strip no longer holds up live RGB frames on the other links.
+  An extra strip receives only the latest pending colour, and a manual command
+  discards old pending frames before writing to that link.
+
 ## [0.4.6] - 2026-12-08
 
 LumaBLE now reads back what the strip is showing, drives more controller families, can light a

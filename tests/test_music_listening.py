@@ -20,7 +20,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 
 import app.music_controller as module
 from app.music_controller import MusicController, MusicOptions
@@ -71,6 +71,7 @@ def _listen(controller: MusicController, sound: _Sound, *, sink=None, blocks: in
         else:
             controller.start_output(sink)
         assert enough.wait(5.0), "the capture loop produced nothing"
+        QCoreApplication.sendPostedEvents(controller, QEvent.Type.MetaCall)
         # Asked while it is actually running: after stop() everything is false
         # and the check would pass for the wrong reason.
         owned.append(controller.owns_output())
@@ -267,6 +268,7 @@ def test_a_capture_failure_stops_the_modulation_too(controller, monkeypatch) -> 
         thread = controller._thread
         if thread is not None:
             thread.join(timeout=5.0)
+        QCoreApplication.sendPostedEvents(controller, QEvent.Type.MetaCall)
     finally:
         controller.stop()
         MusicController._open_loopback_reader = original

@@ -4,6 +4,7 @@ import os
 import time
 
 import app.diagnostics as diagnostics
+from app.app_info import APP_VERSION
 from app.diagnostics import _read_recent_crash_logs, build_diagnostics_report, sanitize_report_text
 from app.localization import localization_manager
 
@@ -307,7 +308,7 @@ def test_diagnostics_report_uses_current_language_for_report_labels() -> None:
         include_crashes=False,
     )
 
-    assert "Версия: 0.4.6" in report
+    assert f"Версия: {APP_VERSION}" in report
     assert "Устройство" in report
     assert "Подключено: да" in report
     assert "Поддерживаемые команды" in report

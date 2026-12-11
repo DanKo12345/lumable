@@ -11,7 +11,6 @@ from app.feature_gate import (
     free_effect_limit,
 )
 from app.localization import localization_manager
-from app.storage import save_settings
 from app.widgets.effect_swatch import effect_swatch_icon
 
 
@@ -60,7 +59,7 @@ class ColorController:
             )
         ]
         host._settings["color_history"] = [rgb, *history][: self._limit()]
-        save_settings(host._settings)
+        host._queue_preferences("color_history")
         self.refresh_history()
 
     def apply_history_item(self, index: int) -> None:

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QGraphicsOpacityEffect
 from app.ambient_controller import AmbientController
 from app.feature_gate import can_use
 from app.screen_profiles import normalize_profile_id
-from app.storage import save_settings, validate_zone_colors
+from app.storage import validate_zone_colors
 from app.widgets.ambient_preview import Zones
 from app.widgets.animation_helpers import play_or_complete
 
@@ -56,8 +56,7 @@ class AmbientUiController:
             host.ambient_monitor_combo.currentIndexChanged.connect(self._on_options_changed)
         # The preview shows raw → final; only the final colour drives BLE (wired
         # to the engine inside the controller).
-        self._ambient.preview_sampled.connect(self._update_preview)
-        self._ambient.screen_sampled.connect(self._update_zone_preview, Qt.QueuedConnection)
+        self._ambient.screen_sampled.connect(self._update_preview, Qt.QueuedConnection)
         self._ambient.failed.connect(self._on_failed)
         # A reconnect is only Screen Sync's business while Screen Sync is the
         # one driving the strip; the signal itself belongs to the whole app.
@@ -758,9 +757,9 @@ class AmbientUiController:
             "swap_sides": self._swap_sides,
             "zone_colors": self._zone_colors,
         }
-        save_settings(host._settings)
+        host._queue_preferences("ambient")
 
-    def _update_preview(self, raw_r: int, raw_g: int, raw_b: int, *_shaped: int) -> None:
+    def _update_preview(self, sample) -> None:
         """The left half only: the screen as the capture found it.
 
         The right half used to be this controller's own finished colour, which
@@ -769,12 +768,12 @@ class AmbientUiController:
         "what the strip was given" rather than two stages of the same sum with
         the interesting part left out.
         """
-        if not self.zones_active():
-            self._host.ambient_preview.set_source((raw_r, raw_g, raw_b))
-
-    def _update_zone_preview(self, sample) -> None:
-        if sample.raw_zones is not None and self._ambient.accepts_sample(sample) and self.zones_active():
+        if not self._ambient.accepts_sample(sample):
+            return
+        if sample.raw_zones is not None and self.zones_active():
             self._host.ambient_preview.set_zone_source(sample.raw_zones)
+        elif sample.raw_zones is None and sample.raw_rgb is not None and not self.zones_active():
+            self._host.ambient_preview.set_source(sample.raw_rgb)
 
     def _on_failed(self, reason: str) -> None:
         host = self._host

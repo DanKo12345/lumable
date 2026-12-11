@@ -195,13 +195,15 @@ class GoveeH617ADriver(LedBleDriver):
             return replace(state, effect_code=None)
         if kind == 0xA5 and 1 <= frame[2] <= _SEGMENT_ANSWERS:
             segments = list(state.segment_colors or (None,) * H617A_SEGMENT_COUNT)
+            levels = list(state.segment_brightness or (None,) * H617A_SEGMENT_COUNT)
             first = (frame[2] - 1) * _SEGMENTS_PER_ANSWER
             for offset in range(_SEGMENTS_PER_ANSWER):
-                start = 3 + offset * 4 + 1  # each segment: its brightness, then r, g, b
-                segments[first + offset] = (frame[start], frame[start + 1], frame[start + 2])
+                start = 3 + offset * 4
+                levels[first + offset] = frame[start]
+                segments[first + offset] = (frame[start + 1], frame[start + 2], frame[start + 3])
             colours = set(segments)
             whole = segments[0] if len(colours) == 1 and None not in colours else None
-            return replace(state, segment_colors=tuple(segments), rgb=whole)
+            return replace(state, segment_colors=tuple(segments), segment_brightness=tuple(levels), rgb=whole)
         return None
 
     def state_complete(self, state: DeviceState) -> bool:

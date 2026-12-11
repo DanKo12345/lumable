@@ -28,6 +28,7 @@ import colorsys
 from dataclasses import dataclass
 
 RGB = tuple[int, int, int]
+PixelBuffer = bytes | bytearray
 
 # A row/column counts as part of a black bar only if it is this dark; and we
 # never trim more than this fraction from a side, so a genuinely dark scene is
@@ -65,7 +66,7 @@ class ActiveRect:
         return max(0, self.bottom - self.top)
 
 
-def _row_is_dark(buffer: bytes, y: int, width: int, channels: int, step: int) -> bool:
+def _row_is_dark(buffer: PixelBuffer, y: int, width: int, channels: int, step: int) -> bool:
     base = y * width * channels
     total = 0
     count = 0
@@ -78,7 +79,7 @@ def _row_is_dark(buffer: bytes, y: int, width: int, channels: int, step: int) ->
     return count > 0 and (total // count) <= _BAR_LUMA_MAX
 
 
-def _col_is_dark(buffer: bytes, x: int, width: int, height: int, channels: int, step: int) -> bool:
+def _col_is_dark(buffer: PixelBuffer, x: int, width: int, height: int, channels: int, step: int) -> bool:
     total = 0
     count = 0
     y = 0
@@ -125,7 +126,7 @@ def _scan_bar(is_dark, limit: int) -> int:
     return edge
 
 
-def detect_active_rect(buffer: bytes, width: int, height: int, *, channels: int = 4) -> ActiveRect:
+def detect_active_rect(buffer: PixelBuffer, width: int, height: int, *, channels: int = 4) -> ActiveRect:
     """The rectangle left once near-black letterbox/pillarbox bars are trimmed.
 
     Trims from each side only while whole rows/columns are dark, capped so a dark
@@ -154,18 +155,14 @@ def detect_active_rect(buffer: bytes, width: int, height: int, *, channels: int 
     return ActiveRect(left, top, right, bottom)
 
 
-def _edge_proximity(x: int, y: int, rect: ActiveRect) -> float:
-    """1.0 at the active rect's border, → 0 toward its centre."""
-    half_w = max(1.0, rect.width / 2.0)
-    half_h = max(1.0, rect.height / 2.0)
-    dx = min(x - rect.left, rect.right - 1 - x) / half_w
-    dy = min(y - rect.top, rect.bottom - 1 - y) / half_h
-    nearest = min(max(0.0, dx), max(0.0, dy))
-    return max(0.0, 1.0 - nearest)
+def _edge_proximity(position: int, start: int, end: int) -> float:
+    """Proximity to the nearer end of one axis, shared by a whole row or column."""
+    distance = min(position - start, end - 1 - position)
+    return 1.0 - max(0, distance) / max(1.0, (end - start) / 2.0)
 
 
 def extract_color(
-    buffer: bytes,
+    buffer: PixelBuffer,
     width: int,
     height: int,
     config: SampleConfig | None = None,
@@ -201,12 +198,15 @@ def extract_color(
     plain_r = plain_g = plain_b = 0
     plain_count = 0
 
-    y = rect.top
-    while y < rect.bottom:
+    columns = [
+        (x * channels, _edge_proximity(x, edge_rect.left, edge_rect.right))
+        for x in range(rect.left, rect.right, step)
+    ]
+    for y in range(rect.top, rect.bottom, step):
         row = y * width * channels
-        x = rect.left
-        while x < rect.right:
-            i = row + x * channels
+        vertical = _edge_proximity(y, edge_rect.top, edge_rect.bottom)
+        for offset, horizontal in columns:
+            i = row + offset
             b = buffer[i]
             g = buffer[i + 1]
             r = buffer[i + 2]
@@ -216,7 +216,7 @@ def extract_color(
             plain_count += 1
 
             chroma = max(r, g, b) - min(r, g, b)
-            edge = 1.0 + config.edge_weight * _edge_proximity(x, y, edge_rect)
+            edge = 1.0 + config.edge_weight * max(horizontal, vertical)
             weight = (chroma + config.chroma_floor) * edge
 
             if chroma <= config.chroma_floor:
@@ -228,8 +228,6 @@ def extract_color(
             bins_g[bucket] += g * weight
             bins_b[bucket] += b * weight
             bins_w[bucket] += weight
-            x += step
-        y += step
 
     if plain_count == 0:
         return (0, 0, 0)
@@ -252,7 +250,7 @@ def extract_color(
     return (plain_r // plain_count, plain_g // plain_count, plain_b // plain_count)
 
 
-def extract_zones(buffer: bytes, width: int, height: int, config: SampleConfig) -> tuple[RGB, RGB]:
+def extract_zones(buffer: PixelBuffer, width: int, height: int, config: SampleConfig) -> tuple[RGB, RGB]:
     """Sample both halves from the same grab and exclude black bars only once."""
     if width <= 0 or height <= 0 or len(buffer) < width * height * 4:
         return (0, 0, 0), (0, 0, 0)

@@ -35,6 +35,11 @@ class PanelHost(Protocol):
     device_primary_meta: QLabel
     device_primary_experimental: QLabel
     device_picker_experimental: QLabel
+    strip_check_button: LiquidButton
+    strip_check_report: LiquidButton
+    strip_check_yes: LiquidButton
+    strip_check_no: LiquidButton
+    strip_check_status: QLabel
     scenes_create_heading: QLabel
     scenes_saved_heading: QLabel
     scenes_empty_label: QLabel

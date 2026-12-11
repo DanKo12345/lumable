@@ -8,7 +8,6 @@ from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication, QGraphicsOpacityEffect, QLabel, QWidget
 
-from app.storage import save_settings
 from app.styles import build_theme_stylesheet, build_tooltip_stylesheet
 from app.theme import qcolor_from_token, theme_manager
 from app.types import ThemeHost
@@ -139,7 +138,7 @@ class ThemeController:
         self._host._is_dark = self.resolve_dark_from_mode(self._host._theme_mode)
         self._host._settings["theme_mode"] = self._host._theme_mode
         self._host._settings["theme"] = "dark" if self._host._is_dark else "light"
-        save_settings(self._host._settings)
+        self._host._queue_preferences("theme_mode", "theme")
         self.apply_theme()
         self.animate_overlay_fade(snapshot, duration=260)
 
@@ -152,7 +151,7 @@ class ThemeController:
         self._host._is_dark = desired_dark
         self._host._settings["theme_mode"] = "auto"
         self._host._settings["theme"] = "dark" if self._host._is_dark else "light"
-        save_settings(self._host._settings)
+        self._host._queue_preferences("theme_mode", "theme")
         self.apply_theme()
 
     def animate_overlay_fade(self, snapshot, duration: int = 260) -> None:

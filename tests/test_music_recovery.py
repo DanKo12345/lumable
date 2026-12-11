@@ -1,10 +1,43 @@
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
+from PySide6.QtCore import QCoreApplication, QEvent
 
 from app import music_controller as module
 from app.music_controller import MusicController
+
+
+def test_queued_music_events_cannot_change_a_new_source(monkeypatch):
+    controller = MusicController()
+    colors, failures, targets = [], [], []
+    controller.color_sampled.connect(lambda *rgb: colors.append(rgb))
+    controller.failed.connect(failures.append)
+    monkeypatch.setattr(controller._engine, "set_target", lambda *rgb: targets.append(rgb))
+    controller._engine.start(lambda *rgb: None)
+    controller._session_token = 1
+
+    def previous_source():
+        controller._capture_color.emit(1, 200, 1, 2)
+        controller._capture_error.emit(1, "old microphone")
+
+    try:
+        worker = threading.Thread(target=previous_source)
+        worker.start()
+        worker.join(timeout=2)
+        assert not worker.is_alive()
+        controller._session_token = 2
+        QCoreApplication.sendPostedEvents(controller, QEvent.Type.MetaCall)
+        assert not colors and not targets and not failures
+        assert controller._engine.is_running()
+        controller._capture_color.emit(2, 1, 2, 200)
+        assert colors == targets == [(1, 2, 200)]
+        controller._capture_error.emit(2, "current device")
+        assert failures == ["current device"]
+        assert not controller._engine.is_running()
+    finally:
+        controller.stop()
 
 
 def test_capture_reopens_after_failure_and_closes_each_reader(monkeypatch):

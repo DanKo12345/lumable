@@ -139,6 +139,9 @@ class _Host(QObject):
     def stop_streams(self, exclude=None) -> None:
         pass
 
+    def _queue_preferences(self, *_keys: str) -> None:
+        pass
+
     def _current_color(self):
         return _Colour()
 
@@ -156,7 +159,6 @@ def _controller(host, monkeypatch, *, licensed: bool = True) -> FusionUiControll
     import app.fusion_ui_controller as mod
 
     monkeypatch.setattr(mod, "can_use", lambda _feature: licensed)
-    monkeypatch.setattr(mod, "save_settings", lambda _settings: None)
     controller = FusionUiController(host)
     controller.coordinator().frame_composed.connect(controller._on_frame_composed)
     return controller

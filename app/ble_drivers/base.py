@@ -65,6 +65,7 @@ class DeviceState:
     effect_code: int | None = None
     white: int | None = None
     segment_colors: tuple[RGB | None, ...] = ()
+    segment_brightness: tuple[int | None, ...] = ()
 
 
 class LedBleDriver:

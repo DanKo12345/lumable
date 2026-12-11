@@ -10,7 +10,7 @@ avanzadas.
 
 Autor: `dollza`
 
-Versión: `0.4.6 beta`
+Versión: `0.4.7 beta`
 
 Descarga la última build para Windows desde la página de
 [Releases](https://github.com/DanKo12345/lumable/releases).
@@ -24,7 +24,7 @@ Otros idiomas:
 - [Русский](README.ru.md)
 - [中文](README.zh.md)
 
-![Vista previa de pantalla y música en LumaBLE 0.4.4](docs/images/lumable-screen-preview-0.4.4-dark.png)
+![Vista previa de pantalla y música en LumaBLE](docs/images/lumable-screen-preview-0.4.4-dark.png)
 
 *Colores ilustrativos de la vista previa; no se conectó ninguna tira ni dispositivo de audio.*
 
@@ -45,6 +45,8 @@ Otros idiomas:
   mostrando de verdad, incluidos los cambios hechos con su mando o con la app del fabricante.
 - Protección de instancia única: una segunda apertura trae la ventana existente al frente.
 - Exportación de diagnósticos para controladores no compatibles y problemas BLE.
+- **Comprobar mi tira**: guarda un informe del controlador seleccionado sin direcciones Bluetooth
+  ni dispositivos cercanos. Con una Govee H617A conectada también puedes comprobar si cambia el color.
 - Idiomas de interfaz: inglés, ruso, español y chino, con detección automática en el primer inicio.
 
 ## Controladores compatibles
@@ -65,13 +67,14 @@ muy bienvenido.
 - ELK-BLEDOB, ELK-BLEDOM0E, ELK-BLEDDM, ELK-LAMPL, ELK-BULB, MELK, JACKYLED, XROCKER y LEDBLE, cada
   uno con sus propios bytes de comando.
 - Otras luces Govee H6xxx por Bluetooth: encendido, brillo y color de la tira completa.
+- Zengge LEDnetWF Mini RGB (modelo 0x33, versiones de protocolo 5 y 6): encendido, brillo y color
+  de toda la tira. Inicia un escaneo para identificar el modelo.
 - La lectura del estado de los controladores Triones y Magic Home, y el LED blanco de los que
   informan de uno (RGBW o RGB/W).
 
 ### Reconocidos, sin control todavía
 
-- **Zengge LEDnetWF**: se identifica por su anuncio. Estos controladores usan varios protocolos que
-  cambian según el producto, así que LumaBLE todavía no les envía comandos.
+- **BanlanX SP630E y otros modelos Zengge LEDnetWF**: LumaBLE los reconoce sin enviar comandos.
 
 ## Instalación en Windows
 

@@ -6,7 +6,9 @@ from app.widgets.effect_preview_strip import effect_semantic_key
 
 
 def test_driver_registry_contains_unique_supported_drivers() -> None:
-    assert [driver.id for driver in DRIVERS] == ["govee_h617a", "bledom", "banlanx", "magic_home", "triones", "govee_ble"]
+    assert [driver.id for driver in DRIVERS] == [
+        "govee_h617a", "bledom", "banlanx", "magic_home", "triones", "zengge_mini_rgb", "govee_ble",
+    ]
     assert set(DRIVER_BY_ID) == {driver.id for driver in DRIVERS}
 
 
@@ -99,5 +101,6 @@ def test_driver_effect_speed_support_is_explicit() -> None:
         "banlanx": True,
         "magic_home": True,
         "triones": True,
+        "zengge_mini_rgb": False,
         "govee_ble": False,
     }

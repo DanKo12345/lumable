@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QListWidget
 
+from app.app_info import APP_VERSION
 from app.profile_controller import ProfileController
 
 
@@ -50,7 +51,7 @@ def test_profile_controller_exports_profiles_with_metadata(tmp_path) -> None:
 
     assert count == 1
     assert payload["app"] == "LumaBLE"
-    assert payload["version"] == "0.4.6"
+    assert payload["version"] == APP_VERSION
     assert payload["profiles"][0]["name"] == "Desk"
 
 

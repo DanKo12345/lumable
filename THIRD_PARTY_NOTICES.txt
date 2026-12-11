@@ -60,7 +60,8 @@ Used for the Govee H6xxx commands in app/ble_drivers/govee_ble.py.
 lednetwf_ble, Home Assistant integration
 License: MIT, Copyright (c) 2023 raulgbcr
 Project: https://github.com/8none1/lednetwf_ble
-Used for recognising Zengge LEDnetWF controllers in app/known_signatures.py.
+Used for recognising Zengge LEDnetWF controllers in app/known_signatures.py
+and for the documented Mini RGB profile in app/ble_drivers/zengge_mini_rgb.py.
 
 The MIT License text reproduced below applies to each MIT project listed here.
 

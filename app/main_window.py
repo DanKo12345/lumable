@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 
+from app import storage
 from app.ambient_ui_controller import AmbientUiController
 from app.app_info import APP_ORGANIZATION, APP_RELEASES_URL, APP_UPDATE_URL, APP_VERSION
 from app.app_trigger_controller import AppTriggerController
@@ -69,6 +70,7 @@ from app.reconnect_controller import ReconnectController
 from app.scene_presets import get_scene_preset
 from app.scene_ui_controller import SceneUiController
 from app.schedule_controller import ScheduleController
+from app.settings_writer import SettingsWriter
 from app.shortcut_controller import ShortcutController
 from app.single_instance import SingleInstance
 from app.software_effect_ui_controller import SoftwareEffectUiController
@@ -79,6 +81,7 @@ from app.storage import (
     save_settings,
     update_power_setting,
 )
+from app.strip_check_controller import StripCheckController
 from app.theme import theme_manager
 from app.theme_controller import ThemeController
 from app.timer_controller import TimerController
@@ -220,6 +223,7 @@ class MainWindow(QMainWindow):
 
     def _init_controllers(self) -> None:
         """Create all controller objects that wrap MainWindow logic."""
+        self._settings_writer = SettingsWriter(storage.SETTINGS_PATH)
         self._profile_controller = ProfileController(self._profiles)
         self._profile_actions = ProfileActions(self)
         self._ble = BleController()
@@ -249,6 +253,7 @@ class MainWindow(QMainWindow):
         self._hotkey_ui = HotkeyUiController(self)
         self._window_state = WindowStateController(self)
         self._diagnostics_ctrl = DiagnosticsController(self)
+        self._strip_check = StripCheckController(self)
         self._backup_ctrl = BackupController(self)
         self._reconnect_ctrl = ReconnectController(self)
         self._local_api = LocalApiController(self)
@@ -634,6 +639,7 @@ class MainWindow(QMainWindow):
         self._wire_shortcuts()
 
     def _wire_device_events(self):
+        self._strip_check.wire()
         self.scan_button.clicked.connect(self._ble_events.start_scan)
         self.connect_button.clicked.connect(self._ble_events.handle_connect)
         self._ble.inspection_finished.connect(self._on_inspection_finished)
@@ -676,7 +682,7 @@ class MainWindow(QMainWindow):
         if not mode:
             return
         self._settings["ui_fps"] = str(mode)
-        save_settings(self._settings)
+        self._queue_preferences("ui_fps")
         self._apply_ui_fps()
 
     def _change_motion_mode(self):
@@ -685,7 +691,7 @@ class MainWindow(QMainWindow):
             return
         motion_policy.set_mode(mode)  # applies immediately; open windows react to changed
         self._settings["motion_mode"] = str(mode)
-        save_settings(self._settings)
+        self._queue_preferences("motion_mode")
 
     def _wire_color_events(self):
         self.pick_color_button.clicked.connect(self._pick_color)
@@ -1230,13 +1236,16 @@ class MainWindow(QMainWindow):
             return  # a rescan or a close happened while this was running
         self._inspect_in_progress = False
         # Whatever it found, the report is now the useful next step.
-        self._offer_report = True
+        strip_check = self._strip_check.inspection_finished(inspection)
+        self._offer_report = not strip_check
         # A compatibility check is a read, not a choice. It never grants trust,
         # and it ends whatever the last deliberate attempt was waiting for so
         # the next connection cannot inherit it.
         self._ble_events._clear_pending_trust()
         self._sync_connect_buttons()
         if inspection.error:
+            if strip_check:
+                return  # the selected-strip check already shows the failure inline
             # The user gets what to do about it, not the exception text.
             self._device_problem = self._tr("device.inspect_failed")
             self._show_error(self._device_problem)
@@ -1250,6 +1259,7 @@ class MainWindow(QMainWindow):
 
     def _sync_connect_buttons(self):
         self._device_status.sync()
+        self._strip_check.sync()
         self._sync_power_button()
 
     def _update_status_dot(self) -> None:
@@ -1305,7 +1315,7 @@ class MainWindow(QMainWindow):
         self._language = language
         localization_manager.set_language(language)
         self._settings["language"] = language
-        save_settings(self._settings)
+        self._queue_preferences("language")
         self.setWindowTitle(self._tr("dialog.title"))
         self._apply_localized_texts()
         self._refresh_localized_log_lines()
@@ -1391,6 +1401,9 @@ class MainWindow(QMainWindow):
     def _persist_settings(self) -> None:
         save_settings(self._settings)
 
+    def _queue_preferences(self, *keys: str) -> None:
+        self._settings_writer.submit({key: self._settings[key] for key in keys})
+
     def _refresh_profiles(self):
         self._profile_controller.refresh_list(self.profile_list)
 
@@ -1418,21 +1431,26 @@ class MainWindow(QMainWindow):
         self._diagnostics_ctrl.export_report()
 
     def _save_window_settings(self):
-        self._settings["window_width"] = self.width()
-        self._settings["window_height"] = self.height()
-        self._settings["language"] = self._language
-        self._settings["theme_mode"] = self._theme_mode
-        self._settings["theme"] = "dark" if self._is_dark else "light"
-        self._settings["capture_compatibility"] = bool(self._settings.get("capture_compatibility", True))
-        self._settings["quick_mode"] = self._active_mode_key or ""
-        self._settings["custom_quick_modes"] = self._custom_quick_modes
         color_history_limit = PRO_COLOR_HISTORY_COUNT if can_use("color_history_full") else FREE_COLOR_HISTORY_COUNT
-        self._settings["color_history"] = self._color_history()[:color_history_limit]
-        self._settings["schedule"] = self._schedule_ctrl.settings()
+        values = {
+            "window_width": self.width(),
+            "window_height": self.height(),
+            "language": self._language,
+            "theme_mode": self._theme_mode,
+            "theme": "dark" if self._is_dark else "light",
+            "capture_compatibility": bool(self._settings.get("capture_compatibility", True)),
+            "quick_mode": self._active_mode_key or "",
+            "custom_quick_modes": self._custom_quick_modes,
+            "color_history": self._color_history()[:color_history_limit],
+        }
         last_state = asdict(self._collect_state("last"))
         last_state.pop("schedule", None)
+        self._settings.update(values)
         self._settings["last_state"] = last_state
-        save_settings(self._settings)
+        # An automation can persist power while the window has an older value.
+        self._settings_writer.submit(
+            values, last_state={key: value for key, value in last_state.items() if key != "power"}, closing=True
+        )
 
     def _finish_close_after_ble_shutdown(self):
         self._close_after_ble_shutdown = True
@@ -1669,25 +1687,25 @@ class MainWindow(QMainWindow):
         self._inspect_in_progress = False
 
     def closeEvent(self, event):
-        self._abandon_inspection()
-        try:
-            self._save_window_settings()
-        except Exception:
-            # Closing is not blocked and nothing is shown: the file itself is
-            # safe — the write is atomic, so a failure leaves the previous
-            # settings intact and only this session's unsaved changes are lost.
-            # What was wrong was that it happened invisibly. A close is exactly
-            # when a write is most likely to fail — a held lock, a full disk —
-            # and until now that left no trace at all.
-            from app.crash_logging import write_current_exception
+        if not self._close_requested:
+            self._abandon_inspection()
+            try:
+                self._save_window_settings()
+            except Exception:
+                from app.crash_logging import write_current_exception
 
-            write_current_exception(context="close_save_settings")
+                write_current_exception(context="close_save_settings")
         if self._tray_controller.should_minimize_on_close():
             event.ignore()
             self.hide()
             self._tray_controller.show_notice_once()
             return
         if self._close_after_ble_shutdown:
+            if self._settings_writer.busy():
+                event.ignore()
+                self._close_requested = True
+                QTimer.singleShot(25, self, self.close)
+                return
             self._stop_automations()
             self._tray_controller.hide_icon()
             self._local_api.shutdown()
