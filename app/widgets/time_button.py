@@ -13,10 +13,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
-    QLinearGradient,
     QPainter,
-    QPainterPath,
-    QPen,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -27,9 +24,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.theme import overlay_panel_colors, qcolor_from_token, theme_manager
+from app.localization import localization_manager
+from app.theme import qcolor_from_token, theme_manager
 from app.widgets.animation_helpers import play_or_complete
 from app.widgets.liquid_button import LiquidButton
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, close_button
 
 # Rolling digit display
 
@@ -45,7 +45,7 @@ class _DigitDisplay(QWidget):
         self._next = self._current
         self._offset = 0.0
         self._direction = 1
-        self.setFixedHeight(36)
+        self.setFixedHeight(42)
 
         self._anim = QPropertyAnimation(self, b"rollOffset", self)
         self._anim.setDuration(self._DURATION)
@@ -93,8 +93,8 @@ class _DigitDisplay(QWidget):
         painter.setClipRect(self.rect())
 
         font = QFont()
-        font.setPixelSize(26)
-        font.setWeight(QFont.Weight.ExtraBold)
+        font.setPixelSize(32)
+        font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
 
         base = qcolor_from_token(theme_manager.palette["text"])
@@ -140,15 +140,16 @@ class _TimeValueColumn(QFrame):
         self._maximum = maximum
         self._value = value
         self.setObjectName("timeValueColumn")
-        self.setFixedSize(86, 132)
+        self.setFixedSize(100, 158)
         self.setFocusPolicy(Qt.WheelFocus)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
 
-        self.up_button = LiquidButton("+", "ghost", self)
-        self.up_button.setFixedSize(70, 28)
+        self.up_button = StudioAction("", "chevron-up")
+        self.up_button.setAccessibleName(f"{label} +")
+        self.up_button.setFixedSize(78, 32)
         self.up_button.setAutoRepeat(True)
         self.up_button.setAutoRepeatDelay(self._AUTO_REPEAT_DELAY)
         self.up_button.setAutoRepeatInterval(self._AUTO_REPEAT_INTERVAL)
@@ -163,8 +164,9 @@ class _TimeValueColumn(QFrame):
         self._label_widget.setAlignment(Qt.AlignCenter)
         layout.addWidget(self._label_widget)
 
-        self.down_button = LiquidButton("-", "ghost", self)
-        self.down_button.setFixedSize(70, 28)
+        self.down_button = StudioAction("", "chevron-down")
+        self.down_button.setAccessibleName(f"{label} -")
+        self.down_button.setFixedSize(78, 32)
         self.down_button.setAutoRepeat(True)
         self.down_button.setAutoRepeatDelay(self._AUTO_REPEAT_DELAY)
         self.down_button.setAutoRepeatInterval(self._AUTO_REPEAT_INTERVAL)
@@ -195,97 +197,6 @@ class _TimeValueColumn(QFrame):
 # Panel background
 
 
-class _TimePickerPanel(QFrame):
-    RADIUS = 22.0
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("timePickerPanel")
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setFixedSize(328, 272)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
-
-        fill = QLinearGradient(rect.left(), rect.top(), rect.right(), rect.bottom())
-        panel_top, panel_bottom = overlay_panel_colors()
-        fill.setColorAt(0.0, panel_top)
-        fill.setColorAt(1.0, panel_bottom)
-        painter.fillPath(path, fill)
-
-        shine = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        shine.setColorAt(0.0, QColor(255, 255, 255, 24 if theme_manager.is_dark else 52))
-        shine.setColorAt(0.42, QColor(255, 255, 255, 5 if theme_manager.is_dark else 16))
-        shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillPath(path, shine)
-
-        border = qcolor_from_token(theme_manager.palette["surface_border"])
-        border.setAlpha(86 if theme_manager.is_dark else 140)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawPath(path)
-
-
-# Close button
-
-
-class _CloseButton(LiquidButton):
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__("x", "ghost", parent)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setFixedSize(40, 34)
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(3.0, 3.0, -3.0, -3.0)
-        radius = rect.height() / 2.0
-        path = QPainterPath()
-        path.addRoundedRect(rect, radius, radius)
-
-        fill = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        if theme_manager.is_dark:
-            if self.underMouse():
-                top = QColor(180, 60, 80, 188)
-                bottom = QColor(105, 28, 48, 162)
-            else:
-                top = QColor(138, 42, 63, 132)
-                bottom = QColor(78, 20, 38, 112)
-            border = QColor(255, 190, 202, 120)
-            cross = QColor(255, 238, 241)
-        else:
-            if self.underMouse():
-                top = QColor(140, 60, 75, 88)
-                bottom = QColor(140, 60, 75, 54)
-            else:
-                top = QColor(140, 60, 75, 48)
-                bottom = QColor(140, 60, 75, 30)
-            border = QColor(140, 60, 75, 82)
-            cross = QColor(96, 42, 58)
-        fill.setColorAt(0.0, top)
-        fill.setColorAt(1.0, bottom)
-        painter.fillPath(path, fill)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawPath(path)
-
-        painter.setPen(QPen(cross, 1.8, Qt.SolidLine, Qt.RoundCap))
-        center = rect.center()
-        size = 4.8
-        painter.drawLine(
-            center.x() - size, center.y() - size,
-            center.x() + size, center.y() + size,
-        )
-        painter.drawLine(
-            center.x() + size, center.y() - size,
-            center.x() - size, center.y() + size,
-        )
-
-
-# Full-window overlay
 
 
 class _TimePickerOverlay(QWidget):
@@ -307,7 +218,7 @@ class _TimePickerOverlay(QWidget):
             self.setGeometry(parent.rect())
         self._apply_style()
         self._panel_scale = 1.0
-        self._base_panel_size = QSize(328, 272)
+        self._base_panel_size = QSize(346, 300)
         self._opacity_effect = QGraphicsOpacityEffect(self)
         self._opacity_effect.setOpacity(1.0)
         self.setGraphicsEffect(self._opacity_effect)
@@ -319,7 +230,8 @@ class _TimePickerOverlay(QWidget):
         layout.setSpacing(0)
         layout.addStretch(1)
 
-        self._panel_widget = _TimePickerPanel(self)
+        self._panel_widget = StudioPanel(self)
+        self._panel_widget.setFixedSize(self._base_panel_size)
         layout.addWidget(self._panel_widget, 0, Qt.AlignCenter)
         layout.addStretch(1)
 
@@ -331,18 +243,10 @@ class _TimePickerOverlay(QWidget):
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
 
-        title_spacer = QLabel(self._panel_widget)
-        title_spacer.setFixedSize(32, 28)
-        header.addWidget(title_spacer)
-
         title_label = QLabel(title, self._panel_widget)
         title_label.setObjectName("timePickerTitle")
-        title_label.setAlignment(Qt.AlignCenter)
         header.addWidget(title_label, 1)
-
-        close_button = _CloseButton(self._panel_widget)
-        close_button.clicked.connect(self.reject)
-        header.addWidget(close_button)
+        header.addWidget(close_button(self.reject))
         panel_layout.addLayout(header)
 
         picker_row = QHBoxLayout()
@@ -363,10 +267,16 @@ class _TimePickerOverlay(QWidget):
         picker_row.addStretch(1)
         panel_layout.addLayout(picker_row)
 
-        apply_button = LiquidButton(labels["ok"], "accent", self._panel_widget)
-        apply_button.setFixedSize(128, 42)
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        cancel = StudioAction(localization_manager.t("dialog.cancel"))
+        cancel.clicked.connect(self.reject)
+        footer.addWidget(cancel)
+        apply_button = StudioAction(labels["ok"], "check", accent=True)
+        apply_button.setMinimumWidth(94)
         apply_button.clicked.connect(self.accept)
-        panel_layout.addWidget(apply_button, 0, Qt.AlignHCenter)
+        footer.addWidget(apply_button)
+        panel_layout.addLayout(footer)
 
     def _get_panel_scale(self) -> float:
         return self._panel_scale
@@ -450,20 +360,10 @@ class _TimePickerOverlay(QWidget):
 
     def _apply_style(self) -> None:
         palette = theme_manager.palette
-        if theme_manager.is_dark:
-            column_bg = "rgba(255,255,255,0.065)"
-            column_border = "rgba(255,255,255,0.18)"
-        else:
-            column_bg = "rgba(190,214,255,0.34)"
-            column_border = "rgba(100,130,200,0.30)"
         self.setStyleSheet(
             f"""
             #timePickerOverlay {{
                 background: transparent;
-            }}
-            #timePickerPanel {{
-                background: transparent;
-                border: none;
             }}
             #timePickerTitle {{
                 color: {palette["text"]};
@@ -471,19 +371,19 @@ class _TimePickerOverlay(QWidget):
                 font-weight: 700;
             }}
             #timeValueColumn {{
-                background: {column_bg};
-                border: 1px solid {column_border};
-                border-radius: 18px;
+                background: {palette["surface_soft"]};
+                border: 1px solid {palette["field_border"]};
+                border-radius: 12px;
             }}
             #timePickerColon {{
                 color: {palette["text_soft"]};
                 font-size: 24px;
-                font-weight: 800;
+                font-weight: 600;
             }}
             #timePickerLabel {{
                 color: {palette["muted"]};
-                font-size: 10px;
-                font-weight: 700;
+                font-size: 12px;
+                font-weight: 500;
             }}
             """
         )

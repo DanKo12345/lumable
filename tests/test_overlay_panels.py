@@ -12,9 +12,12 @@ from pathlib import Path
 
 WIDGETS = Path(__file__).resolve().parent.parent / "app" / "widgets"
 
-# Panels that paint a full-surface gradient behind their content.
+# Every panel either consumes theme colours directly or delegates to StudioPanel.
 PANEL_FILES = [
     "about_overlay.py",
+    "backup_restore_result_overlay.py",
+    "license_transfer_overlay.py",
+    "rule_editor_overlay.py",
     "api_connect_overlay.py",
     "color_picker_overlay.py",
     "lan_access_overlay.py",
@@ -32,7 +35,12 @@ _LITERAL_FILL = re.compile(r"fill\.setColorAt\(\s*[\d.]+\s*,\s*QColor\(\s*\d+")
 def test_every_overlay_panel_uses_the_shared_colours() -> None:
     for name in PANEL_FILES:
         source = (WIDGETS / name).read_text(encoding="utf-8")
-        assert "overlay_panel_colors()" in source, f"{name} does not use the shared panel colours"
+        if "StudioPanel(" in source or "(StudioPanel):" in source:
+            assert "from app.widgets.studio_dialog import StudioPanel" in source
+            shared = (WIDGETS / "studio_dialog.py").read_text(encoding="utf-8")
+            assert "overlay_panel_colors()" in shared
+        else:
+            assert "overlay_panel_colors()" in source, f"{name} does not use the shared panel colours"
         assert not _LITERAL_FILL.search(source), f"{name} hardcodes a panel gradient stop"
 
 

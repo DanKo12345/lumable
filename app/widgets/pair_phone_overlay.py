@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from app.theme import overlay_panel_colors, qcolor_from_token, theme_manager
+from app.theme import theme_manager
 from app.widgets.animation_helpers import play_or_complete
-from app.widgets.liquid_button import LiquidButton
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, dialog_header
 
 
 def qr_pixmap(data: str, size: int = 220) -> QPixmap | None:
@@ -37,30 +38,10 @@ def qr_pixmap(data: str, size: int = 220) -> QPixmap | None:
     return pixmap
 
 
-class _Panel(QFrame):
-    RADIUS = 24.0
-
+class _Panel(StudioPanel):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setFixedSize(456, 548)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
-        fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        panel_top, panel_bottom = overlay_panel_colors()
-        fill.setColorAt(0.0, panel_top)
-        fill.setColorAt(1.0, panel_bottom)
-        painter.fillPath(path, fill)
-        border = qcolor_from_token(theme_manager.palette["surface_border"])
-        border.setAlpha(92 if theme_manager.is_dark else 104)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawPath(path)
+        self.setFixedWidth(620)
 
 
 class PairPhoneOverlay(QWidget):
@@ -99,18 +80,23 @@ class PairPhoneOverlay(QWidget):
         layout.addStretch(1)
 
         pl = QVBoxLayout(self._panel)
-        pl.setContentsMargins(30, 26, 30, 22)
+        pl.setContentsMargins(22, 14, 22, 16)
         pl.setSpacing(8)
 
         title = QLabel(labels["title"], self._panel)
         title.setObjectName("aboutTitle")
-        pl.addWidget(title, 0, Qt.AlignHCenter)
+        pl.addLayout(dialog_header(title, "network", self.close_overlay))
+        content = QHBoxLayout()
+        content.setSpacing(22)
+        pl.addLayout(content)
+        details = QVBoxLayout()
+        details.setSpacing(14)
+        details.addStretch(1)
 
         steps = QLabel(labels["steps"], self._panel)
         steps.setObjectName("pairBody")
         steps.setWordWrap(True)
-        steps.setAlignment(Qt.AlignHCenter)
-        pl.addWidget(steps)
+        details.addWidget(steps)
 
         qr = qr_pixmap(url, 232)
         if qr is not None:
@@ -121,15 +107,16 @@ class PairPhoneOverlay(QWidget):
             # The QR already carries a small quiet zone; size the white frame to
             # the image plus an even 8px inset so it hugs the code, not floats.
             qr_label.setFixedSize(qr.width() + 16, qr.height() + 16)
-            pl.addWidget(qr_label, 0, Qt.AlignHCenter)
+            content.addWidget(qr_label)
+        content.addLayout(details, 1)
 
         # Keep the real URL only in the QR. The text follows the privacy state
         # of the API settings, so it cannot reveal a LAN address on stream.
         url_label = QLabel(display_url if display_url is not None else url, self._panel)
         url_label.setObjectName("pairAddress")
-        url_label.setAlignment(Qt.AlignHCenter)
+        url_label.setWordWrap(True)
         url_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        pl.addWidget(url_label, 0, Qt.AlignHCenter)
+        details.addWidget(url_label)
 
         code_box = QFrame(self._panel)
         code_box.setObjectName("pairCodeBox")
@@ -146,13 +133,13 @@ class PairPhoneOverlay(QWidget):
         self._code_label.setObjectName("pairCode")
         self._code_label.setAlignment(Qt.AlignHCenter)
         code_layout.addWidget(self._code_label)
-        pl.addWidget(code_box)
-        pl.addStretch(1)
+        details.addWidget(code_box)
+        details.addStretch(1)
 
-        ok = LiquidButton(labels["ok"], "accent_soft", self._panel)
-        ok.setFixedSize(120, 40)
+        ok = StudioAction(labels["ok"], role="accent", parent=self._panel)
+        ok.setMinimumWidth(100)
         ok.clicked.connect(self.close_overlay)
-        pl.addWidget(ok, 0, Qt.AlignHCenter)
+        pl.addWidget(ok, 0, Qt.AlignRight)
 
     @staticmethod
     def _format_code(code: str) -> str:
@@ -167,6 +154,7 @@ class PairPhoneOverlay(QWidget):
         if parent is not None:
             self.setGeometry(parent.rect())
             parent.installEventFilter(self)
+        self._panel.fit_content()
         self.show()
         self.raise_()
         self.setFocus(Qt.PopupFocusReason)
@@ -218,7 +206,6 @@ class PairPhoneOverlay(QWidget):
         palette = theme_manager.palette
         self.setStyleSheet(
             f"""
-            #aboutTitle {{ color: {palette["text"]}; font-size: 20px; font-weight: 800; }}
             #pairBody {{ color: {palette["text_soft"]}; font-size: 12px; font-weight: 500; }}
             #pairQr {{
                 background: #ffffff;
@@ -231,7 +218,7 @@ class PairPhoneOverlay(QWidget):
                 border: 1px solid {palette["field_border"]};
                 border-radius: 12px;
             }}
-            #pairCodeCaption {{ color: {palette["text_soft"]}; font-size: 11px; font-weight: 600; }}
+            #pairCodeCaption {{ color: {palette["text_soft"]}; font-size: 12px; font-weight: 600; }}
             #pairCode {{ color: {palette["accent_start"]}; font-size: 31px; font-weight: 800; letter-spacing: 5px; }}
             """
         )

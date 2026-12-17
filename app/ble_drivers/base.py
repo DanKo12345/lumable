@@ -75,6 +75,7 @@ class LedBleDriver:
     protocol_notes = ""
     allow_protocol_guess = True
     minimum_brightness_percent = 0
+    brightness_via_rgb = False
     name_tokens: tuple[str, ...] = ()
     scan_service_uuids: frozenset[str] = frozenset()
     known_write_uuids: frozenset[str] = frozenset()

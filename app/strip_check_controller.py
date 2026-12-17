@@ -56,6 +56,8 @@ class StripCheckController:
         host.strip_check_no.setVisible(needs_answer)
         host.strip_check_status.setText(host._tr(f"strip_check.{self._status}") if selected_result and self._status else "")
         host.strip_check_status.setVisible(selected_result and bool(self._status))
+        if hasattr(host, "settings_panel"):
+            host.settings_panel.sync_device()
 
     def start(self) -> None:
         host = self._host

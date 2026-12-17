@@ -37,13 +37,12 @@ from PySide6.QtCore import (
     QEvent,
     QPoint,
     QPropertyAnimation,
-    QRectF,
     Qt,
     QTime,
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -72,9 +71,7 @@ from app.automation_rule_form import (
     priority_options,
 )
 from app.theme import (
-    overlay_panel_colors,
     pro_badge_tokens,
-    qcolor_from_token,
     theme_manager,
 )
 from app.ui_metrics import (
@@ -82,7 +79,6 @@ from app.ui_metrics import (
     ACTION_WIDTH,
     FIELD_HEIGHT,
     FIELD_RADIUS,
-    OVERLAY_RADIUS,
     PANEL_INSET,
     SPACE_LG,
     SPACE_MD,
@@ -92,17 +88,17 @@ from app.ui_metrics import (
 )
 from app.widgets.accent_switch import AccentSwitch
 from app.widgets.animation_helpers import play_or_complete
-from app.widgets.clickable_label import ClickableLabel
 from app.widgets.day_toggle import DayToggle
-from app.widgets.liquid_button import LiquidButton
 from app.widgets.section_icon import SectionIcon
 from app.widgets.static_popup_combo_box import StaticPopupComboBox
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, close_button
 from app.widgets.themed_line_edit import ThemedLineEdit
 from app.widgets.time_button import TimeButton
 
 PANEL_W = 600
 PANEL_MIN_H = 320
-PANEL_MAX_H = 620
+PANEL_MAX_H = 704
 FIELD_H = FIELD_HEIGHT
 DAY_W = FIELD_HEIGHT
 DAY_H = FIELD_HEIGHT
@@ -122,42 +118,14 @@ ACTION_ICONS = {
 }
 
 
-class _EditorPanel(QFrame):
+class _EditorPanel(StudioPanel):
     """The dialog surface, painted like the other overlay panels."""
-
-    RADIUS = float(OVERLAY_RADIUS)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WA_TranslucentBackground)
         # Fixed width; the owner controls the height so the panel can fit a short
         # window with its centre scrolling.
         self.setFixedWidth(PANEL_W)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
-
-        fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        panel_top, panel_bottom = overlay_panel_colors()
-        fill.setColorAt(0.0, panel_top)
-        fill.setColorAt(1.0, panel_bottom)
-        painter.fillPath(path, fill)
-
-        shine = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        shine.setColorAt(0.0, QColor(255, 255, 255, 30 if theme_manager.is_dark else 62))
-        shine.setColorAt(0.48, QColor(255, 255, 255, 6 if theme_manager.is_dark else 16))
-        shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillPath(path, shine)
-
-        border = qcolor_from_token(theme_manager.palette["surface_border"])
-        border.setAlpha(96 if theme_manager.is_dark else 108)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawPath(path)
 
 
 class RuleEditorOverlay(QWidget):
@@ -234,14 +202,11 @@ class RuleEditorOverlay(QWidget):
         title.setObjectName("ruleEditorTitle")
         title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         header.addWidget(title, 1, Qt.AlignVCenter)
-        self._close_button = ClickableLabel("✕", self._panel)
+        self._close_button = close_button(self.close_overlay)
         self._close_button.setObjectName("ruleEditorClose")
-        self._close_button.setFixedSize(32, 32)
-        self._close_button.setAlignment(Qt.AlignCenter)
-        self._close_button.setCursor(Qt.PointingHandCursor)
         self._close_button.setToolTip(self._labels.get("close", ""))
         self._close_button.setAccessibleName(self._labels.get("close", "Close"))
-        self._close_button.clicked.connect(self.close_overlay)
+
         header.addWidget(self._close_button, 0, Qt.AlignTop | Qt.AlignRight)
         return header
 
@@ -306,7 +271,7 @@ class RuleEditorOverlay(QWidget):
         days_layout.setContentsMargins(0, 0, 0, 0)
         days_layout.setSpacing(SPACE_XS)
         for index in range(7):
-            chip = DayToggle(self._labels.get(f"day_{index}", str(index)), lambda: theme_manager.palette, days_box)
+            chip = DayToggle(self._labels.get(f"day_{index}", str(index)), lambda: theme_manager.palette, days_box, flat=True)
             chip.setFixedSize(DAY_W, DAY_H)
             chip.clicked.connect(self._on_changed)
             self.day_buttons.append(chip)
@@ -395,10 +360,9 @@ class RuleEditorOverlay(QWidget):
 
         # Priority and cooldown are real, and almost nobody needs them. Folded away
         # so the form reads as "when / then" at a glance, and still reachable.
-        self.advanced_button = LiquidButton(self._labels.get("advanced", ""), "ghost", centre)
+        self.advanced_button = StudioAction(self._labels.get("advanced", ""), "settings", parent=centre)
         self.advanced_button.setCheckable(True)
         self.advanced_button.setFixedHeight(FIELD_HEIGHT)
-        self.advanced_button.set_icon_kind("settings")
         self.advanced_button.clicked.connect(self._toggle_advanced)
         advanced_container = QWidget(centre)
         advanced_container_layout = QVBoxLayout(advanced_container)
@@ -468,16 +432,16 @@ class RuleEditorOverlay(QWidget):
         buttons.setContentsMargins(0, 0, 0, 0)
         buttons.setSpacing(SPACE_SM)
         buttons.addStretch(1)
-        self.delete_button: LiquidButton | None = None
+        self.delete_button: StudioAction | None = None
         if can_delete:
-            self.delete_button = LiquidButton(self._labels.get("delete", ""), "danger", footer)
+            self.delete_button = StudioAction(self._labels.get("delete", ""), role="danger", parent=footer)
             self.delete_button.setFixedSize(ACTION_WIDTH, ACTION_HEIGHT)
             self.delete_button.clicked.connect(self.delete_requested.emit)
             buttons.addWidget(self.delete_button)
-        self.cancel_button = LiquidButton(self._labels.get("cancel", ""), "ghost", footer)
+        self.cancel_button = StudioAction(self._labels.get("cancel", ""), role="ghost", parent=footer)
         self.cancel_button.setFixedSize(ACTION_WIDTH, ACTION_HEIGHT)
         self.cancel_button.clicked.connect(self.close_overlay)
-        self.save_button = LiquidButton(self._labels.get("save", ""), "led", footer)
+        self.save_button = StudioAction(self._labels.get("save", ""), role="led", parent=footer)
         self.save_button.setFixedSize(ACTION_WIDTH, ACTION_HEIGHT)
         self.save_button.clicked.connect(self._accept)
         buttons.addWidget(self.cancel_button)
@@ -813,18 +777,8 @@ class RuleEditorOverlay(QWidget):
             f"""
             #ruleEditorTitle {{
                 color: {palette["text"]};
-                font-size: 20px;
-                font-weight: 800;
-            }}
-            #ruleEditorClose {{
-                color: {palette["muted"]};
-                font-size: 15px;
-                font-weight: 700;
-                border-radius: {SPACE_LG}px;
-            }}
-            #ruleEditorClose:hover {{
-                color: {palette["text"]};
-                background: {palette["field"]};
+                font-size: 19px;
+                font-weight: 600;
             }}
             #ruleEditorScroll, #ruleEditorScroll > QWidget, #ruleEditorContent {{
                 background: transparent;

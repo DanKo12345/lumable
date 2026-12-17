@@ -4,7 +4,6 @@ import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from functools import lru_cache
 from time import monotonic
 
 from PySide6.QtCore import QObject, Signal
@@ -13,7 +12,9 @@ from app.color_stream import ColorStreamEngine
 from app.music_analysis import LEVEL_CEILING, LoudnessReference, MusicAnalyzer, MusicSyncReport
 from app.music_calibration import NoiseSample
 from app.music_color import DEFAULT_BAND_COLORS, bands_to_rgb
+from app.music_devices import open_loopback_reader, open_mic_reader
 from app.music_gate import GATE_DB_MAX, rms_for_db
+from app.music_spectrum import analyze_block, is_clipped
 from app.onset_detection import OnsetAgreement, SuperFluxOnset
 
 MIN_BEAT_RATIO = 1.08
@@ -29,8 +30,6 @@ OWNER_OUTPUT = "output"
 # check can never release a calibration's hold on the capture, or the reverse.
 OWNER_CALIBRATION = "calibration"
 CAPTURE_OWNERS = frozenset({OWNER_PREVIEW, OWNER_FUSION, OWNER_OUTPUT, OWNER_CALIBRATION})
-# A sample this close to full scale means the source is clipping.
-CLIP_LEVEL = 0.99
 # How long a stop waits for the capture thread to hand the device back.
 CAPTURE_STOP_TIMEOUT_S = 1.5
 # The loudest manual gate the slider can ask for. The cap sits at the slider's
@@ -46,103 +45,6 @@ def beat_ratio_for_sensitivity(value: float) -> float:
     """
     sensitivity = max(0.0, min(100.0, float(value))) / 100.0
     return MAX_BEAT_RATIO - sensitivity * (MAX_BEAT_RATIO - MIN_BEAT_RATIO)
-
-
-@lru_cache(maxsize=8)
-def _analysis_kernels(n: int, samplerate: int):
-    """Hann window + per-band frequency masks for a given block size/rate.
-
-    Cached because they only depend on ``(n, samplerate)`` — which are fixed for
-    a capture session — so we build them once instead of every audio block. This
-    is the bulk of the per-block CPU saving.
-    """
-    import numpy as np
-
-    window = np.hanning(n).astype(np.float32)
-    freqs = np.fft.rfftfreq(n, d=1.0 / samplerate)
-    bass_mask = (freqs >= 20.0) & (freqs < 250.0)
-    mid_mask = (freqs >= 250.0) & (freqs < 2000.0)
-    treble_mask = (freqs >= 2000.0) & (freqs < 16000.0)
-    return window, bass_mask, mid_mask, treble_mask
-
-
-def analyze_block(samples, samplerate: int) -> tuple[float, float, float, float]:
-    """Return ``(bass, mid, treble, rms)`` for one audio block.
-
-    ``samples`` is a 1-D mono or 2-D (frames, channels) array of floats in
-    roughly ``[-1, 1]``; stereo is downmixed. A Hann window + real FFT split the
-    magnitude spectrum into bass (20-250 Hz), mid (250-2000 Hz) and treble
-    (2-16 kHz) sums, alongside the block RMS. Computation is float32 and reuses
-    cached window/masks to keep CPU low. numpy is imported lazily so the module
-    loads even where numpy isn't installed (matching the ambient/mss pattern);
-    the function is pure given numpy, so it's unit-testable.
-    """
-    import numpy as np
-
-    arr = np.asarray(samples, dtype=np.float32)
-    mono = arr.mean(axis=1) if arr.ndim == 2 else arr.reshape(-1)
-    n = mono.size
-    if n == 0:
-        return (0.0, 0.0, 0.0, 0.0)
-    rms = float(np.sqrt(np.mean(mono * mono)))
-    window, bass_mask, mid_mask, treble_mask = _analysis_kernels(n, samplerate)
-    spectrum = np.abs(np.fft.rfft(mono * window))
-    return (
-        float(spectrum[bass_mask].sum()),
-        float(spectrum[mid_mask].sum()),
-        float(spectrum[treble_mask].sum()),
-        rms,
-    )
-
-
-def is_clipped(samples) -> bool:
-    """Whether any channel of the raw block reached full scale.
-
-    Judged before the channels are mixed down: a left channel at +1 and a right
-    one at -1 average to silence, and the source is clipping all the same.
-    """
-    import numpy as np
-
-    try:
-        arr = np.asarray(samples, dtype=np.float32)
-    except (TypeError, ValueError):
-        return False
-    if arr.size == 0:
-        return False
-    return float(np.max(np.abs(arr))) >= CLIP_LEVEL
-
-
-def list_audio_outputs() -> list[str]:
-    """Names of the system's audio output devices (speakers), or [] if audio
-    capture isn't available. Used to let the user pick which output's loopback
-    the music reactivity listens to."""
-    try:
-        import soundcard as sc
-
-        return [speaker.name for speaker in sc.all_speakers()]
-    except Exception:
-        return []
-
-
-def list_audio_inputs() -> list[str]:
-    """Names of real microphones (recording devices) via sounddevice, or [] if
-    unavailable. Enumerated with the same backend that captures them (PortAudio),
-    so the names always match what can actually be opened."""
-    try:
-        import sounddevice as sd
-
-        seen: set[str] = set()
-        names: list[str] = []
-        for dev in sd.query_devices():
-            if int(dev.get("max_input_channels", 0)) <= 0:
-                continue
-            name = str(dev.get("name", "")).strip()
-            if name and name not in seen:
-                seen.add(name)
-                names.append(name)
-        return names
-    except Exception:
-        return []
 
 
 @dataclass(frozen=True)
@@ -385,6 +287,10 @@ class MusicController(QObject):
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
+    def is_stopping(self) -> bool:
+        """A previous capture still holds the device after its stop deadline."""
+        return self._stop.is_set() and self.is_running()
+
     def owns_output(self) -> bool:
         """Whether this controller is the one writing to the strip."""
         return self._engine.is_running()
@@ -418,12 +324,14 @@ class MusicController(QObject):
         open for someone else: turning the reaction on during a sound check
         neither reopens the device nor forgets the room it has learned.
 
-        Returns the session token of the capture now running.
+        Returns the session token, or zero while an old driver read is still stopping.
         """
         if owner not in CAPTURE_OWNERS:
             raise ValueError(f"Unknown capture owner: {owner!r}")
         if owner == OWNER_OUTPUT and sink is None:
             raise ValueError("The output owner needs a sink to write the strip to")
+        if self.is_stopping():
+            return 0
         if not self.is_running():
             # Whatever the set still says, a thread that is not running holds
             # nothing open: a final failure must not leave phantom owners.
@@ -570,156 +478,11 @@ class MusicController(QObject):
     def last_stream_error(self) -> str:
         return self._engine.last_error()
 
-    @staticmethod
-    def _resolve_speaker(sc, device_name: str):
-        """Pick the chosen output device, falling back to the system default."""
-        name = (device_name or "").strip()
-        if name:
-            try:
-                return sc.get_speaker(name)
-            except Exception:
-                for speaker in sc.all_speakers():
-                    if name in (getattr(speaker, "id", ""), speaker.name):
-                        return speaker
-        return sc.default_speaker()
-
-    @classmethod
-    def _open_recorder_source(cls, sc, options: MusicOptions):
-        """The soundcard loopback device for the chosen speaker (system audio).
-
-        Real microphones are captured via sounddevice instead (see
-        :meth:`_open_mic_reader`) — soundcard's WASAPI path asserts on many input
-        devices, while it handles speaker loopback reliably."""
-        speaker = cls._resolve_speaker(sc, options.device_name)
-        return sc.get_microphone(speaker.name, include_loopback=True)
-
-    @staticmethod
-    def _open_recorder(source_device, options: MusicOptions):
-        """Open a recorder, retrying with simpler args. Some real microphones
-        assert inside soundcard when a samplerate/blocksize they don't support is
-        forced, so fall back to the device's own defaults instead of failing."""
-        # soundcard requires an explicit samplerate; some real microphones also
-        # assert unless the channel count is stated. Try a few combos and use the
-        # first that opens, so the mic path is robust across devices/drivers.
-        attempts = (
-            {"samplerate": options.samplerate, "blocksize": options.blocksize},
-            {"samplerate": options.samplerate, "channels": 1},
-            {"samplerate": options.samplerate, "blocksize": options.blocksize, "channels": 1},
-            {"samplerate": options.samplerate},
-        )
-        errors: list[str] = []
-        for kwargs in attempts:
-            recorder = None
-            try:
-                recorder = source_device.recorder(**kwargs)
-                recorder.__enter__()
-                return recorder
-            except Exception as exc:  # probe the next arg combo
-                errors.append(f"{tuple(kwargs) or 'defaults'}:{type(exc).__name__}")
-                if recorder is not None:
-                    try:
-                        recorder.__exit__(None, None, None)
-                    except Exception:
-                        pass
-        raise RuntimeError("recorder_open_failed (" + "; ".join(errors) + ")")
-
-    @staticmethod
-    def _resolve_sd_input(sd, device_name: str):
-        """Index of the chosen sounddevice input device, or None for the default."""
-        name = (device_name or "").strip()
-        if not name:
-            return None
-        try:
-            for index, dev in enumerate(sd.query_devices()):
-                if int(dev.get("max_input_channels", 0)) > 0 and name in str(dev.get("name", "")):
-                    return index
-        except Exception:
-            return None
-        return None
-
     def _open_loopback_reader(self, options: MusicOptions):
-        """(read, close, samplerate) for the PC's own audio via speaker loopback."""
-        try:
-            import soundcard as sc
-        except Exception as exc:
-            raise RuntimeError(f"audio_capture_unavailable: {exc}") from exc
-        source_device = self._open_recorder_source(sc, options)
-        recorder = self._open_recorder(source_device, options)
-
-        def read(numframes: int):
-            return recorder.record(numframes=numframes)
-
-        def close() -> None:
-            try:
-                recorder.__exit__(None, None, None)
-            except Exception:
-                pass
-
-        return read, close, options.samplerate
+        return open_loopback_reader(options)
 
     def _open_mic_reader(self, options: MusicOptions):
-        """(read, close, samplerate) for a real microphone via sounddevice.
-
-        PortAudio opens input devices reliably where soundcard's WASAPI path
-        asserts. The samplerate falls back to the device default if the requested
-        one isn't supported, so odd mics still work."""
-        try:
-            import sounddevice as sd
-        except ModuleNotFoundError as exc:
-            raise RuntimeError(f"mic_backend_missing: {exc}") from exc
-        except Exception as exc:
-            # Installed but failed to load (e.g. PortAudio DLL missing) — that's a
-            # capture failure, not a missing package, so don't tell them to install it.
-            raise RuntimeError(f"mic_capture_failed: sounddevice load error: {type(exc).__name__}: {exc}") from exc
-        device = self._resolve_sd_input(sd, options.device_name)
-        rates = [options.samplerate, 44100]
-        try:
-            default_sr = int(sd.query_devices(device, "input").get("default_samplerate", 0))
-            if default_sr:
-                rates.append(default_sr)
-        except Exception:
-            pass
-        stream = None
-        rate_used = 0
-        errors: list[str] = []
-        for rate in dict.fromkeys(r for r in rates if r):
-            candidate = None
-            try:
-                candidate = sd.InputStream(
-                    device=device, channels=1, samplerate=int(rate),
-                    blocksize=options.blocksize, dtype="float32",
-                )
-                candidate.start()
-            except Exception as exc:  # try the next samplerate
-                errors.append(f"{rate}:{type(exc).__name__}")
-                if candidate is not None:
-                    try:
-                        candidate.close()
-                    except Exception:
-                        pass
-                continue
-            stream = candidate
-            rate_used = int(rate)
-            break
-        if stream is None:
-            raise RuntimeError("mic_open_failed (" + "; ".join(errors) + ")")
-
-        def read(numframes: int):
-            data, _overflow = stream.read(numframes)
-            return data
-
-        def close() -> None:
-            try:
-                stream.stop()
-            except Exception:
-                pass
-            finally:
-                try:
-                    stream.close()
-                except Exception:
-                    pass
-
-        return read, close, rate_used
+        return open_mic_reader(options)
 
     def _capture_error_reason(self, exc: Exception) -> str:
         """Tag the failure so the UI can show the right message; keep the class
@@ -770,6 +533,7 @@ class MusicController(QObject):
 
     def _process_block(self, block, samplerate: int, options: MusicOptions) -> BlockResult:
         bass, mid, treble, rms = analyze_block(block, samplerate)
+        manual_gate = self._manual_gate(options)
         now_ms = monotonic() * 1000.0
         # Silence and onsets are judged on the raw block: a transient does not
         # survive smoothing, and a floor learned from smoothed values would
@@ -780,7 +544,7 @@ class MusicController(QObject):
             treble=treble,
             rms=rms,
             now_ms=now_ms,
-            manual_gate=self._manual_gate(options),
+            manual_gate=manual_gate,
             beat_ratio=options.beat_sensitivity,
         )
         self._shadow_onset(block, samplerate, now_ms, reading.beat)
@@ -793,7 +557,6 @@ class MusicController(QObject):
             for i, value in enumerate((bass, mid, treble, rms)):
                 self._ema[i] += (value - self._ema[i]) * factor
         bass, mid, treble, smooth_rms = self._ema
-        manual_gate = self._manual_gate(options)
         level = self._analyzer.level_for(smooth_rms, manual_gate)
         # Kept before the lift and the beat: this is the loudness on its own,
         # and it is what a composer wants alongside the bare onset.
@@ -893,6 +656,8 @@ class MusicController(QObject):
                 # and a late block would look like a fresh one.
                 captured_at = monotonic()
                 result = self._process_block(block, samplerate, options)
+                if self._stop.is_set():
+                    return
                 # Replaced whole, never edited: the interface may be reading the
                 # previous one at this moment, and it must see one block or the
                 # other rather than half of each.

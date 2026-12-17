@@ -56,6 +56,9 @@ class FakeStyle:
 
 
 class FakeLabel:
+    def setEnabled(self, enabled):
+        self.enabled = enabled
+
     def __init__(self) -> None:
         self.text = ""
         self._props: dict[str, object] = {}
@@ -72,6 +75,14 @@ class FakeLabel:
 
     def style(self) -> FakeStyle:
         return self._style
+
+
+class FakeGraph:
+    def configure(self, start, end, color=None):
+        self.start, self.end, self.color = start, end, color
+
+    def set_progress(self, value):
+        self.fraction = value
 
 
 class FakeSlider:
@@ -131,6 +142,9 @@ class FakeHost(QObject):
         self.red_slider = FakeSlider(200)
         self.green_slider = FakeSlider(100)
         self.blue_slider = FakeSlider(50)
+        self.timer_sleep_graph = FakeGraph()
+        self.timer_sunrise_graph = FakeGraph()
+        self.timer_sleep_presets = {}
         self.timer_sleep_button = FakeButton()
         self.timer_sleep_pill = FakeLabel()
         self.timer_sleep_status = FakeLabel()
@@ -359,3 +373,37 @@ def test_running_timers_mark_their_row_active() -> None:
     controller._toggle_sunrise()
     assert host.timer_sunrise_row.property("active") is True
     assert host.timer_sunrise_status.property("active") is True
+
+
+def test_progress_tracks_the_active_ramp_and_resets_on_cancel(monkeypatch):
+    ctrl, host = _make(powered=True)
+    clock = 1234
+    monkeypatch.setattr(tc.time, "monotonic", lambda: clock)
+    host.timer_sleep_button.setChecked(True)
+    ctrl._toggle_sleep()
+    clock += 450
+    ctrl._tick_sleep()
+    assert host.timer_sleep_graph.fraction == .25
+    assert not host.timer_sleep_pill.enabled
+    ctrl.stop_if_running()
+    assert host.timer_sleep_graph.fraction is None
+    assert host.timer_sleep_pill.enabled
+
+
+def test_sunrise_stopped_before_midnight_does_not_restart_at_midnight(monkeypatch):
+    ctrl, host = _make(powered=True)
+    host.timer_sunrise_time.setTime(QTime(0, 10))
+    host.timer_sunrise_button.setChecked(True)
+    day = tc.QDate(2026, 12, 31)
+    monkeypatch.setattr(tc, "QDate", type("Date", (), {"currentDate": lambda: day}))
+    ctrl._now_seconds = lambda: hm_to_seconds(23, 55)
+    ctrl._tick_sunrise()
+    assert host.timer_sunrise_graph.fraction == .25
+    ctrl.stop_if_running()
+    assert host.timer_sunrise_graph.fraction is None
+    assert ctrl._sunrise_last_fire == "2027-01-01:00:10"
+    host._ble.calls.clear()
+    day = day.addDays(1)
+    ctrl._now_seconds = lambda: hm_to_seconds(0, 5)
+    ctrl._tick_sunrise()
+    assert not host._ble.calls

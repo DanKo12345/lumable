@@ -1,315 +1,307 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import (
+    QBoxLayout,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
-from app.panels.card_header import add_pro_badge
-from app.panels.list_rows import Hairline, divider, list_container, list_row
+from app.panels.card_header import pro_badge
+from app.panels.list_rows import Hairline
 from app.panels.types import PanelHost
-from app.widgets import GlassCard, StaticPopupComboBox
-from app.widgets.ambient_preview import AmbientPreview
+from app.widgets import StaticPopupComboBox
 from app.widgets.band_meter import BandMeter
 from app.widgets.collapsing_row import CollapsingRow
 from app.widgets.color_swatch import ColorSwatch
-from app.widgets.segmented_control import SegmentedControl
+from app.widgets.music_wave import MusicWave
+from app.widgets.sync_controls import FineTuneButton, ResponseProfiles, SyncTabs, ZoneAction, _font, _icon, _ink
 
-_BANDS = (("bass", "music.band_bass"), ("mid", "music.band_mid"), ("treble", "music.band_treble"))
-_MODE_TINT = "#ff8ca6"
-# The clear space left between a band's swatch and its meter, in pixels.
-_BAND_METER_MIN_GAP = 4
-_SOURCE_TINT = "#72d9b7"
-
-
-def _band_row_margins(sz) -> tuple[int, int, int]:
-    """Top and bottom margin of a band row, and the thickness of its meter.
-
-    The two margins add up to what they always did, so the row keeps its
-    height. The meter sits on the row's bottom edge with a clear gap above it,
-    and whatever is left over becomes the top margin: the swatch moves up
-    rather than the row growing. The gap never drops below four pixels, even on
-    the densest UI scale, where a scaled four would round down to three.
-    """
-    total = 2 * sz(4)
-    thickness = sz(2)
-    gap = max(_BAND_METER_MIN_GAP, sz(4))
-    top = max(0, total - gap - thickness)
-    return top, total - top, thickness
+_PROFILES = {
+    "soft": ("waves", "#86cefa"),
+    "balance": ("audio-lines", "#c8aeff"),
+    "pulse": ("zap", "#ff9e7d"),
+}
 
 
-def build_music_section(host: PanelHost) -> GlassCard:
-    host.music_card = host._card(host._tr("music.title"), host._tr("music.subtitle"), icon="audio-lines")
-    host.music_card.setMinimumHeight(host._sz(196))
-    host.music_card.subtitle_label.setMinimumHeight(0)
-    host.music_card.subtitle_label.setContentsMargins(0, 0, 0, 0)
-    host.music_card.content_layout.setContentsMargins(0, host._sz(8), 0, 0)
-    host.music_card.content_layout.setSpacing(0)
+class MusicStudio(QWidget):
+    """Keep the live display above the fold as optional rows open."""
 
-    # Pro badge shown when music sync isn't unlocked (toggled by the controller).
-    host.music_lock_label = add_pro_badge(host, host.music_card, "music.pro_locked")
-    host.music_toggle_button = host._button(host._tr("music.toggle_off"), "ghost")
-    host.music_toggle_button.setCheckable(True)
-    host.music_toggle_button.setFixedSize(host._sz(104), host._sz(42))
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("musicStudio")
+        self.content = QVBoxLayout(self)
+        self.content.setContentsMargins(2, 2, 2, 6)
+        self.content.setSpacing(0)
+        self.options = QBoxLayout(QBoxLayout.LeftToRight)
+        self.visual = QWidget()
+        self.visual.setObjectName("musicDisplay")
+        self.details = QWidget()
+        self.details.setLayout(self.options)
+        self.details.hide()
 
-    # Listen to the PC's own audio (speaker loopback) or a real microphone (sound
-    # in the room). Toggling this repopulates the device list below.
-    host.music_source_segment = SegmentedControl([
-        ("system", host._tr("music.source_system")),
-        ("mic", host._tr("music.source_mic")),
-    ])
-    host.music_source_segment.set_metrics(pad=host._sz(12))
+    def toggle_details(self, opened):
+        self.details.setVisible(opened)
+        self.fit_visual()
 
-    # Which device to capture. Populated by the controller based on the source;
-    # the first item is always that source's system default.
-    host.music_source_combo = StaticPopupComboBox(lambda: host._theme_tokens, lambda: host._is_dark)
-    host.music_source_combo.setMinimumHeight(host._control_height)
-    host.music_source_combo.setMinimumWidth(host._sz(180))
-    host.music_source_combo.setToolTip(host._tr("music.source_hint"))
+    def fit_visual(self):
+        height = min(320, round(self.width() * .267))
+        if not self.details.isHidden():
+            height -= 120
+        self.visual.setFixedHeight(max(119, height - self.gate.height()))
 
-    source_list, source_list_layout = list_container(host)
-    mode_row, mode_layout, host.music_mode_label, host.music_status_label, _ = list_row(
-        host, "audio-lines", _MODE_TINT, host._tr("music.mode_title")
-    )
-    assert host.music_status_label is not None
-    host.music_status_label.setText(host._tr("music.status_off"))
-    mode_layout.addWidget(host.music_toggle_button, 0, Qt.AlignVCenter)
-    source_list_layout.addWidget(mode_row)
-    source_list_layout.addWidget(divider(host))
+    def resizeEvent(self, event):
+        narrow = event.size().width() < 895
+        self.options.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
+        self.options.setSpacing(0 if narrow else 44)
+        self.fit_visual()
 
-    source_row, source_layout, host.music_source_label, host.music_source_description, _ = list_row(
-        host, "circle-dot", _SOURCE_TINT, host._tr("music.source_title")
-    )
-    assert host.music_source_description is not None
-    host.music_source_description.setText(host._tr("music.source_system_desc"))
-    source_controls = QWidget()
-    source_controls_layout = QHBoxLayout(source_controls)
-    source_controls_layout.setContentsMargins(0, 0, 0, 0)
-    source_controls_layout.setSpacing(host._sz(8))
-    source_controls_layout.addWidget(host.music_source_segment)
-    source_controls_layout.addWidget(host.music_source_combo, 1)
-    source_layout.addWidget(source_controls, 0, Qt.AlignVCenter)
-    source_list_layout.addWidget(source_row)
-    host.music_card.content_layout.addWidget(source_list)
 
-    # Live swatch showing the colour currently sent to the strip (same widget as
-    # the ambient card, so the two reactive modes look consistent).
-    host.music_preview = AmbientPreview()
-    # The slot owns the trailing gap as part of its animated height. If the
-    # preview itself were removed from the card layout after reaching height 0,
-    # Qt would remove another 12 px in the final frame and make the card jump.
+class _SourceRow(QWidget):
+    def __init__(self, host):
+        super().__init__()
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(12)
+        self.grid.setVerticalSpacing(3)
+        self.grid.setColumnStretch(1, 1)
+        host.music_source_segment = SyncTabs([
+            ("system", host._tr("music.source_system")),
+            ("mic", host._tr("music.source_mic")),
+        ], icons=("monitor", "mic"))
+        self.grid.addWidget(host.music_source_segment, 0, 0)
+        self.device = host.music_source_combo = _DeviceChoice(lambda: host._theme_tokens, lambda: host._is_dark)
+        self.device.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.device.setFixedHeight(40)
+        self.device.setMinimumWidth(128)
+        self.device.setCursor(Qt.PointingHandCursor)
+        self.device.setToolTip(host._tr("music.source_hint"))
+        self.grid.addWidget(self.device, 0, 1)
+        host.music_lock_label = pro_badge(host, "music.pro_locked")
+        self.grid.addWidget(host.music_lock_label, 0, 2)
+        self.status = host.music_status_label = QLabel(host._tr("music.status_off"))
+        self.status.setObjectName("settingsRowStatus")
+        self.status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.status.setWordWrap(True)
+        self.status.setMaximumWidth(250)
+        self.grid.addWidget(self.status, 0, 3)
+        host.music_toggle_button = host._button(host._tr("music.toggle_off"), "accent_soft")
+        host.music_toggle_button.setCheckable(True)
+        host.music_toggle_button.setFixedSize(max(158, host._sz(158)), host._sz(42))
+        self.grid.addWidget(host.music_toggle_button, 0, 4)
+        self._compact = False
+
+    def resizeEvent(self, event):
+        compact = event.size().width() < 865
+        if self._compact == compact:
+            return
+        self._compact = compact
+        self.grid.removeWidget(self.device)
+        self.grid.removeWidget(self.status)
+        if compact:
+            self.grid.addWidget(self.device, 1, 0, 1, 2)
+            self.grid.addWidget(self.status, 1, 2, 1, 3)
+        else:
+            self.grid.addWidget(self.device, 0, 1)
+            self.grid.addWidget(self.status, 0, 3)
+
+
+class _DeviceChoice(StaticPopupComboBox):
+    microphone = False
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            painter.setFont(_font(self, 14))
+            color = _ink("accent_start" if self.hasFocus() or self.underMouse() else "text_soft")
+            center = self.height() / 2
+            painter.fillRect(0, int(center) - 10, 1, 20, _ink("surface_line"))
+            _icon(painter, "mic" if self.microphone else "volume-2", 16, center, 17, color)
+            painter.setPen(_ink())
+            text = painter.fontMetrics().elidedText(self.currentText(), Qt.ElideRight, max(0, self.width() - 76))
+            painter.drawText(self.rect().adjusted(42, 0, -26, 0), Qt.AlignVCenter, text)
+            _icon(painter, "chevron-down", 52 + painter.fontMetrics().horizontalAdvance(text), center, 15, color)
+
+
+class _OutputColor(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(20, 26)
+        self.clear()
+
+    def clear(self):
+        self.color = QColor()
+        self.update()
+
+    def set_color(self, red, green, blue):
+        color = QColor(red, green, blue)
+        if color != self.color:
+            self.color = color
+            self.update()
+
+    def paintEvent(self, event):
+        if self.color.isValid():
+            with QPainter(self) as painter:
+                painter.setRenderHint(QPainter.Antialiasing)
+                painter.setPen(QPen(_ink("surface_border"), 1))
+                painter.setBrush(self.color)
+                painter.drawEllipse(QPointF(10, 13), 7, 7)
+
+
+def _build_display(host, panel):
+    layout = QVBoxLayout(panel.visual)
+    layout.setContentsMargins(12, 3, 12, 8)
+    layout.setSpacing(0)
+    toolbar = QHBoxLayout()
+    toolbar.setContentsMargins(6, 0, 0, 0)
+    toolbar.setSpacing(6)
     host.music_preview_slot = QWidget()
-    host.music_preview_slot.setMinimumHeight(0)
-    host.music_preview_slot.setMaximumHeight(0)
-    preview_slot_layout = QVBoxLayout(host.music_preview_slot)
-    preview_slot_layout.setContentsMargins(0, 0, 0, host._sz(12))
-    preview_slot_layout.setSpacing(0)
-    host.music_preview.setVisible(False)
-    preview_slot_layout.addWidget(host.music_preview)
-    host.music_card.content_layout.addSpacing(host._sz(12))
-    host.music_card.content_layout.addWidget(host.music_preview_slot)
+    host.music_preview_slot.setFixedHeight(0)
+    preview = QHBoxLayout(host.music_preview_slot)
+    preview.setContentsMargins(0, 0, 0, 0)
+    host.music_preview = _OutputColor()
+    host.music_preview.hide()
+    preview.addWidget(host.music_preview)
+    host.music_output_label = QLabel(host._tr("music.output_color"))
+    host.music_output_label.setObjectName("sceneReadout")
+    preview.addWidget(host.music_output_label)
+    toolbar.addWidget(host.music_preview_slot)
+    toolbar.addStretch()
+    host.music_check_button = ZoneAction("audio-lines", host._tr("music.check_sound"))
+    toolbar.addWidget(host.music_check_button)
+    layout.addLayout(toolbar)
+    host.music_wave = MusicWave()
+    layout.addWidget(host.music_wave, 1)
+    panel.content.addWidget(panel.visual)
 
-    # All tuning controls live in one container so the controller can grey the
-    # whole group out (dim + disable) while music is off — like the Schedule card.
-    host.music_controls = QWidget()
-    controls = QVBoxLayout(host.music_controls)
-    controls.setContentsMargins(0, 0, 0, 0)
-    controls.setSpacing(host._sz(8))
 
-    reaction, reaction_layout, host.music_reaction_label = _section(
-        host, host._tr("music.reaction_title")
-    )
-    host.music_reaction_section = reaction
-    reaction_layout.setSpacing(0)
+class _BandButton(QPushButton):
+    def __init__(self, meter):
+        super().__init__()
+        self.setFixedHeight(54)
+        self.meter = meter
+        self.compact = False
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(4, 4, 30, 4)
+        self.grid.setHorizontalSpacing(10)
+        self.grid.setVerticalSpacing(4)
+        self.grid.setColumnStretch(2, 1)
+        self.grid.addWidget(meter, 0, 2)
 
-    host.music_speed_slider = host._slider("red")
-    host.music_speed_slider.setRange(0, 100)
-    host.music_speed_value = host._pill("30%")
-    reaction_layout.addSpacing(host._sz(5))
-    reaction_layout.addLayout(
-        host._slider_row(
-            host._tr("music.speed"),
-            host.music_speed_slider,
-            host.music_speed_value,
-            "music.speed",
-        )
-    )
+    def resizeEvent(self, event):
+        compact = event.size().width() < 244
+        if compact != self.compact:
+            self.compact = compact
+            self.grid.removeWidget(self.meter)
+            if compact:
+                self.grid.addWidget(self.meter, 1, 0, 1, 3)
+            else:
+                self.grid.addWidget(self.meter, 0, 2)
+        super().resizeEvent(event)
 
-    host.music_beat_slider = host._slider("green")
-    host.music_beat_slider.setRange(0, 100)
-    host.music_beat_value = host._pill("40%")
-    reaction_layout.addSpacing(host._sz(5))
-    reaction_layout.addLayout(
-        host._slider_row(
-            host._tr("music.beat"),
-            host.music_beat_slider,
-            host.music_beat_value,
-            "music.beat",
-        )
-    )
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        with QPainter(self) as painter:
+            _icon(painter, "chevron-down", self.width() - 22, 22 if self.compact else 27, 15, _ink("text_soft"))
 
-    host.music_sensitivity_slider = host._slider("green")
-    host.music_sensitivity_slider.setRange(0, 100)
-    host.music_sensitivity_value = host._pill("50%")
-    reaction_layout.addSpacing(host._sz(5))
-    reaction_layout.addLayout(
-        host._slider_row(
-            host._tr("music.sensitivity"),
-            host.music_sensitivity_slider,
-            host.music_sensitivity_value,
-            "music.sensitivity",
-        )
-    )
 
-    # Noise gate — only meaningful for the microphone (ignores room noise), so it
-    # lives in its own container the controller collapses/reveals with the source.
-    host.music_gate_slider = host._slider("green")
-    host.music_gate_slider.setRange(0, 100)
-    host.music_gate_value = host._pill("")
+def _build_bands(host, panel):
+    host.music_bands_row = QWidget()
+    row = QHBoxLayout(host.music_bands_row)
+    row.setContentsMargins(4, 13, 4, 13)
+    row.setSpacing(12)
+    host.music_band_captions = {}
+    host.music_band_meters = {}
+    for band in ("bass", "mid", "treble"):
+        if band != "bass":
+            divider = Hairline(vertical=True)
+            divider.setFixedHeight(36)
+            row.addWidget(divider)
+        meter = host.music_band_meters[band] = BandMeter()
+        meter.setFixedHeight(5)
+        item = _BandButton(meter)
+        item.setObjectName("musicBand")
+        item.setCursor(Qt.PointingHandCursor)
+        swatch = ColorSwatch(lambda: host._theme_tokens, flat=True)
+        setattr(host, f"music_{band}_swatch", swatch)
+        caption = host.music_band_captions[band] = QLabel(host._tr(f"music.band_{band}"))
+        caption.setObjectName("sceneFormHeading")
+        for widget in (swatch, caption, meter):
+            widget.setAttribute(Qt.WA_TransparentForMouseEvents)
+        item.grid.addWidget(swatch, 0, 0)
+        item.grid.addWidget(caption, 0, 1)
+        item.clicked.connect(swatch.clicked)
+        row.addWidget(item, 1)
+    panel.content.addWidget(host.music_bands_row)
+    panel.content.addWidget(Hairline())
+
+
+def _slider_row(host, key, accent):
+    slider = host._slider(accent)
+    slider.setRange(0, 100)
+    slider.setFixedHeight(44)
+    value = host._pill("")
+    setattr(host, f"music_{key}_slider", slider)
+    setattr(host, f"music_{key}_value", value)
+    row = host._slider_row(host._tr(f"music.{key}"), slider, value, f"music.{key}")
+    row.setSpacing(8)
+    width = max(124, host._sz(124)) if key == "gate" else max(178, host._sz(184))
+    host._slider_labels[f"music.{key}"].setFixedWidth(width)
+    return row
+
+
+def _build_tuning(host, panel):
     host.music_gate_row = QWidget()
-    gate_layout = QVBoxLayout(host.music_gate_row)
-    gate_layout.setContentsMargins(0, 0, 0, 0)
-    gate_slider_row = host._slider_row(
-        host._tr("music.gate"),
-        host.music_gate_slider,
-        host.music_gate_value,
-        "music.gate",
-    )
-    # Calibrate sits under the row's label, in the label column: the slider keeps
-    # the length of its neighbours and the readout stays in their column. Two
-    # short lines fit the row's height, so the row keeps the height it had.
-    gate_label = gate_slider_row.itemAt(0).widget()
-    gate_slider_row.removeWidget(gate_label)
-    host.music_gate_label_column = QWidget()
-    host.music_gate_label_column.setFixedWidth(gate_label.maximumWidth())
-    label_column = QVBoxLayout(host.music_gate_label_column)
-    label_column.setContentsMargins(0, 0, 0, 0)
-    label_column.setSpacing(host._sz(2))
-    label_column.addStretch(1)
-    label_column.addWidget(gate_label)
+    gate = _slider_row(host, "gate", "green")
+    gate.setContentsMargins(2, 0, 2, 0)
+    host.music_gate_row.setLayout(gate)
     host.music_calibrate_button = QPushButton(host._tr("music.calibrate"))
     host.music_calibrate_button.setObjectName("musicCalibrateButton")
     host.music_calibrate_button.setCursor(Qt.PointingHandCursor)
-    host.music_calibrate_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-    label_column.addWidget(host.music_calibrate_button, 0, Qt.AlignLeft)
-    label_column.addStretch(1)
-    gate_slider_row.insertWidget(0, host.music_gate_label_column)
-    gate_layout.addLayout(gate_slider_row)
-    host.music_gate_slot = CollapsingRow(host.music_gate_row, host._sz(5))
-    reaction_layout.addSpacing(host._sz(5))
-    reaction_layout.addWidget(host.music_gate_slot)
-
-    host.music_saturation_slider = host._slider("purple")
-    host.music_saturation_slider.setRange(0, 100)
-    host.music_saturation_value = host._pill("60%")
-    reaction_layout.addLayout(
-        host._slider_row(
-            host._tr("music.saturation"),
-            host.music_saturation_slider,
-            host.music_saturation_value,
-            "music.saturation",
-        )
+    gate.addSpacing(12)
+    gate.addWidget(host.music_calibrate_button)
+    panel.gate = host.music_gate_slot = CollapsingRow(host.music_gate_row, host._sz(5))
+    panel.content.addWidget(panel.gate)
+    panel.content.addSpacing(21)
+    host.music_reaction_label = QLabel(host._tr("ambient.profile_title"))
+    host.music_reaction_label.setObjectName("syncProfileHeading")
+    panel.content.addWidget(host.music_reaction_label)
+    panel.content.addSpacing(15)
+    host.music_profiles = ResponseProfiles(
+        [(key, host._tr(f"music.profile.{key}")) for key in _PROFILES],
+        art=_PROFILES, prefix="music.profile",
     )
-
-    host.music_smoothing_slider = host._slider("blue")
-    host.music_smoothing_slider.setRange(0, 100)
-    host.music_smoothing_value = host._pill("50%")
-    reaction_layout.addSpacing(host._sz(5))
-    reaction_layout.addLayout(
-        host._slider_row(
-            host._tr("music.smoothing"),
-            host.music_smoothing_slider,
-            host.music_smoothing_value,
-            "music.smoothing",
-        )
-    )
-
-    controls.addWidget(reaction)
-    controls.addWidget(Hairline())
-
-    # Per-band colours are three equal compact items. Clicking a swatch opens
-    # the colour picker (wired in MusicUiController).
-    colors, colors_layout, host.music_colors_label = _section(
-        host, host._tr("music.colors_title")
-    )
-    # "Check sound" shares the heading's line. Ignored vertically by the layout,
-    # it takes the heading's height instead of giving the row its own.
-    heading_row = QHBoxLayout()
-    heading_row.setContentsMargins(0, 0, 0, 0)
-    heading_row.setSpacing(host._sz(8))
-    colors_layout.removeWidget(host.music_colors_label)
-    heading_row.addWidget(host.music_colors_label, 1)
-    host.music_check_button = QPushButton(host._tr("music.check_sound"))
-    host.music_check_button.setObjectName("musicCheckButton")
-    host.music_check_button.setCursor(Qt.PointingHandCursor)
-    host.music_check_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Ignored)
-    heading_row.addWidget(host.music_check_button)
-    colors_layout.insertLayout(0, heading_row)
-    # Its own widget so the swatches can be locked and faded apart from the
-    # heading, whose button must stay usable while everything else is off.
-    host.music_bands_row = QWidget()
-    colors_row = QHBoxLayout(host.music_bands_row)
-    colors_row.setSpacing(host._sz(8))
-    colors_row.setContentsMargins(0, 0, 0, 0)
-    host.music_band_captions = {}
-    host.music_band_meters = {}
-    band_top, band_bottom, meter_thickness = _band_row_margins(host._sz)
-    for band, label_key in _BANDS:
-        item = _BandItem(host._sz(10), meter_thickness)
-        item.setObjectName("settingsRow")
-        item.setAttribute(Qt.WA_StyledBackground, True)
-        pair = QHBoxLayout(item)
-        pair.setContentsMargins(host._sz(10), band_top, host._sz(10), band_bottom)
-        pair.setSpacing(host._sz(8))
-        caption = QLabel(host._tr(label_key))
-        caption.setObjectName("settingsRowTitle")
-        swatch = ColorSwatch(lambda: host._theme_tokens)
-        swatch.setFixedSize(host._sz(32), host._sz(32))
-        setattr(host, f"music_{band}_swatch", swatch)
-        host.music_band_captions[band] = caption
-        host.music_band_meters[band] = item.meter
-        pair.addStretch(1)
-        pair.addWidget(caption, 0, Qt.AlignVCenter)
-        pair.addWidget(swatch, 0, Qt.AlignVCenter)
-        pair.addStretch(1)
-        colors_row.addWidget(item, 1)
-    colors_layout.addWidget(host.music_bands_row)
-    controls.addWidget(colors)
-
-    host.music_card.content_layout.addWidget(host.music_controls)
-    return host.music_card
+    panel.content.addWidget(host.music_profiles)
+    panel.content.addSpacing(23)
+    panel.content.addWidget(Hairline())
+    panel.content.addSpacing(12)
+    host.music_fine_tune = FineTuneButton()
+    host.music_fine_tune.setText(host._tr("ambient.fine_tune"))
+    host.music_fine_tune.toggled.connect(panel.toggle_details)
+    panel.content.addWidget(host.music_fine_tune)
+    panel.options.setContentsMargins(4, 0, 4, 0)
+    for group in ((("speed", "blue"), ("beat", "purple"), ("sensitivity", "red")),
+                  (("saturation", "purple"), ("smoothing", "blue"))):
+        column = QVBoxLayout()
+        column.setSpacing(0)
+        for key, accent in group:
+            column.addLayout(_slider_row(host, key, accent))
+        column.addStretch()
+        panel.options.addLayout(column, 1)
+    panel.content.addWidget(panel.details)
 
 
-def _section(host: PanelHost, title: str) -> tuple[QWidget, QVBoxLayout, QLabel]:
-    section = QWidget()
-    section.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-    layout = QVBoxLayout(section)
-    layout.setContentsMargins(host._sz(2), 0, host._sz(2), 0)
-    layout.setSpacing(host._sz(5))
-    heading = QLabel(title)
-    heading.setObjectName("sceneFormHeading")
-    layout.addWidget(heading)
-    return section, layout, heading
-
-
-class _BandItem(QWidget):
-    """One band's colour, with its live level drawn along the bottom edge.
-
-    The meter is laid over the row rather than into its layout, so the row and
-    the card are exactly as tall as they were without it. It sits on the row's
-    bottom edge; the row's margins keep the swatch clear of it.
-    """
-
-    def __init__(self, inset: int, thickness: int) -> None:
-        super().__init__()
-        self._inset = inset
-        self._thickness = thickness
-        self.meter = BandMeter(self)
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self.meter.setGeometry(
-            self._inset,
-            self.height() - self._thickness,
-            max(0, self.width() - 2 * self._inset),
-            self._thickness,
-        )
-        self.meter.raise_()
+def build_music_section(host: PanelHost) -> QWidget:
+    panel = host.music_card = MusicStudio()
+    panel.content.addWidget(_SourceRow(host))
+    panel.content.addWidget(Hairline())
+    panel.content.addSpacing(16)
+    _build_display(host, panel)
+    _build_bands(host, panel)
+    _build_tuning(host, panel)
+    return panel

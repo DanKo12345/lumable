@@ -38,7 +38,8 @@ from PySide6.QtWidgets import (
 
 from app.theme import qcolor_from_token, theme_manager
 from app.widgets.animation_helpers import play_or_complete
-from app.widgets.liquid_button import LiquidButton
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel
 
 _PANEL_WIDTH = 460
 # The panel grows with its text; the cap is what keeps a long backup path from
@@ -80,9 +81,8 @@ class BackupRestoreResultOverlay(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addStretch(1)
 
-        self._panel = QWidget(self)
+        self._panel = StudioPanel(self)
         self._panel.setObjectName("backupResultPanel")
-        self._panel.setAttribute(Qt.WA_StyledBackground, True)
         self._panel.setFixedWidth(_PANEL_WIDTH)
         # Wrapped text only reports its real height through heightForWidth, and
         # a policy without it gives every paragraph one line and clips the rest —
@@ -166,8 +166,7 @@ class BackupRestoreResultOverlay(QWidget):
 
         button_row = QHBoxLayout()
         button_row.addStretch(1)
-        self.close_button = LiquidButton(labels.get("close", ""), role="accent")
-        self.close_button.setMinimumHeight(40)
+        self.close_button = StudioAction(labels.get("close", ""), "check", role="accent")
         self.close_button.clicked.connect(self._finish)
         button_row.addWidget(self.close_button)
         panel_layout.addSpacing(4)
@@ -281,11 +280,6 @@ class BackupRestoreResultOverlay(QWidget):
         warning = qcolor_from_token(palette["danger_start"]).name()
         self.setStyleSheet(
             f"""
-            #backupResultPanel {{
-                background: {palette["surface_strong"]};
-                border: 1px solid {palette["surface_border"]};
-                border-radius: 16px;
-            }}
             #backupResultMark {{
                 color: {success};
                 font-size: 20px;

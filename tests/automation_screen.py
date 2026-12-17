@@ -20,7 +20,7 @@ from app.automation.controller import PAUSE_ACTIVE, PAUSE_OFF
 from app.automation.rules import ALL_DAYS, validate_rule, with_enabled
 from app.automation.windows_tasks import TaskSyncResult
 from app.localization import localization_manager
-from app.widgets import GlassCard, LiquidButton
+from app.widgets import LiquidButton
 
 
 def make_rule(**overrides: object):
@@ -178,9 +178,6 @@ class Host(QWidget):
 
     def _tr(self, key: str, **kwargs: object) -> str:
         return localization_manager.t(key, **kwargs)
-
-    def _card(self, title: str, subtitle: str | None = None, icon: str | None = None) -> GlassCard:
-        return GlassCard(title, subtitle, icon=icon)
 
     def _button(self, text: str, role: str) -> LiquidButton:
         return LiquidButton(text, role)

@@ -25,6 +25,26 @@ class ColorController:
     def __init__(self, host: Any) -> None:
         self._host = host
 
+    def can_dim(self) -> bool:
+        host = self._host
+        if host._software_fx_ui.is_running() or host._fusion_ui.is_running() or host._music_ui.is_running():
+            return True
+        return host.brightness_slider.isEnabled() and (
+            not host.effect_combo.currentData() or host._ble.supports_effect_brightness()
+        )
+
+    def dim(self, value: int) -> bool:
+        """Adjust hardware level without reapplying RGB or replacing the current effect."""
+        host = self._host
+        if not self.can_dim():
+            return False
+        with host._suppress_signals():
+            host.brightness_slider.setValue(value)
+        if host._is_connected and host.power_button.isChecked():
+            host._ble.set_brightness(host.brightness_slider.value())
+        host._sync_quick_mode_from_state()
+        return True
+
     def _limit(self) -> int:
         return PRO_COLOR_HISTORY_COUNT if can_use("color_history_full") else FREE_COLOR_HISTORY_COUNT
 
@@ -37,6 +57,7 @@ class ColorController:
         history = self.color_history()[: self._limit()]
         # Hide the "Recent" label when there's nothing yet (no empty row on top).
         host.color_history_label.setVisible(len(history) > 0)
+        host.wheel_title.setVisible(not history)
         for index, button in enumerate(host.color_history_buttons):
             if index >= len(history):
                 button.hide()

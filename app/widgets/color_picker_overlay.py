@@ -22,12 +22,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.theme import overlay_panel_colors, qcolor_from_token, theme_manager
+from app.theme import qcolor_from_token, theme_manager
 from app.widgets.animation_helpers import play_or_complete
-from app.widgets.clickable_label import ClickableLabel
 from app.widgets.color_swatch import ColorSwatch
-from app.widgets.liquid_button import LiquidButton
 from app.widgets.liquid_slider import LiquidSlider
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, close_button
 from app.widgets.themed_line_edit import ThemedLineEdit
 
 PANEL_WIDTH = 540
@@ -45,7 +45,7 @@ SCROLLBAR_GUTTER = 16
 PICKER_WIDTH = PANEL_WIDTH - (PANEL_MARGIN_X * 2) - (ROW_SIDE_MARGIN * 2) - SCROLLBAR_GUTTER
 HUE_BAR_WIDTH = 28
 PICKER_SPACING = 12
-PICKER_SURFACE_INSET = 10
+PICKER_SURFACE_INSET = 0
 COLOR_PLANE_WIDTH = PICKER_WIDTH - (PICKER_SURFACE_INSET * 2) - HUE_BAR_WIDTH - PICKER_SPACING
 COLOR_PLANE_HEIGHT = 168
 COLOR_CURSOR_RADIUS = 6.0
@@ -222,40 +222,6 @@ class _HueBar(QFrame):
         self.hueChanged.emit(self._hue)
 
 
-class _ColorPickerPanel(QFrame):
-    RADIUS = 24.0
-
-    def __init__(self, *, has_history: bool, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        # Fixed width; the owner drives height (min/max) so the panel fits a short
-        # window with its middle controls scrolling.
-        self.setFixedWidth(PANEL_WIDTH)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
-
-        fill = QLinearGradient(rect.left(), rect.top(), rect.right(), rect.bottom())
-        panel_top, panel_bottom = overlay_panel_colors()
-        fill.setColorAt(0.0, panel_top)
-        fill.setColorAt(1.0, panel_bottom)
-        painter.fillPath(path, fill)
-
-        shine = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        shine.setColorAt(0.0, QColor(255, 255, 255, 24 if theme_manager.is_dark else 52))
-        shine.setColorAt(0.42, QColor(255, 255, 255, 5 if theme_manager.is_dark else 16))
-        shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillPath(path, shine)
-
-        border = qcolor_from_token(theme_manager.palette["surface_border"])
-        border.setAlpha(88 if theme_manager.is_dark else 96)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawPath(path)
 
 
 class ColorPickerOverlay(QWidget):
@@ -294,8 +260,8 @@ class ColorPickerOverlay(QWidget):
         layout.addStretch(1)
 
         self._has_history = bool(history_items)
-        self._panel = _ColorPickerPanel(has_history=self._has_history, parent=self)
-        panel = self._panel
+        self._panel = panel = StudioPanel(self)
+        panel.setFixedWidth(PANEL_WIDTH)
         panel.setMinimumHeight(320)
         panel.setMaximumHeight(self._preferred_height())
         layout.addWidget(panel, 0, Qt.AlignCenter)
@@ -313,16 +279,9 @@ class ColorPickerOverlay(QWidget):
         title_label.setObjectName("colorPickerTitle")
         title_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         header.addWidget(title_label, 1)
-        close_button = ClickableLabel("✕", panel)
-        close_button.setObjectName("colorPickerClose")
-        close_button.setFixedSize(32, 32)
-        close_button.setAlignment(Qt.AlignCenter)
-        close_button.setCursor(Qt.PointingHandCursor)
-        close_button.setAccessibleName(labels["cancel"])
-        close_button.setToolTip(labels["cancel"])
-        close_button.clicked.connect(self.reject)
-        self._close_button = close_button
-        header.addWidget(close_button, 0, Qt.AlignVCenter)
+        self._close_button = close_button(self.reject)
+        self._close_button.setAccessibleName(labels["cancel"])
+        header.addWidget(self._close_button)
         panel_layout.addLayout(header)
 
         # --- Scrollable centre: plane + hue, HEX, RGB sliders, history. On a
@@ -381,7 +340,7 @@ class ColorPickerOverlay(QWidget):
             swatches.setSpacing(8)
             for item in history_items[:8]:
                 color_item = QColor(item["r"], item["g"], item["b"])
-                swatch = ColorSwatch(lambda: theme_manager.palette, panel)
+                swatch = ColorSwatch(lambda: theme_manager.palette, panel, flat=True)
                 swatch.setFixedSize(34, 34)
                 swatch.set_color(color_item)
                 swatch.clicked.connect(lambda picked=color_item: self._set_color(picked, sync_hue=True))
@@ -405,10 +364,9 @@ class ColorPickerOverlay(QWidget):
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(10)
-        cancel_button = LiquidButton(labels["cancel"], "ghost", panel)
-        ok_button = LiquidButton(labels["ok"], "accent_soft", panel)
-        cancel_button.setFixedSize(132, 42)
-        ok_button.setFixedSize(152, 42)
+        cancel_button = StudioAction(labels["cancel"])
+        ok_button = StudioAction(labels["ok"], "check", accent=True)
+        ok_button.setMinimumWidth(94)
         cancel_button.clicked.connect(self.reject)
         ok_button.clicked.connect(self.accept)
         self._cancel_button = cancel_button
@@ -647,16 +605,9 @@ class ColorPickerOverlay(QWidget):
                 font-size: 20px;
                 font-weight: 700;
             }}
-            #colorPickerClose {{
-                color: {palette["text_soft"]};
-                font-size: 19px;
-                font-weight: 500;
-            }}
-            #colorPickerClose:hover {{ color: {palette["text"]}; }}
             #colorPickerSurface {{
-                background: {palette["field_alt"]};
-                border: 1px solid {palette["field_border"]};
-                border-radius: 16px;
+                background: transparent;
+                border: none;
             }}
             #colorPickerDivider {{
                 background: {palette["field_border"]};
@@ -664,29 +615,28 @@ class ColorPickerOverlay(QWidget):
             }}
             #colorPickerLabel {{
                 color: {palette["text_soft"]};
-                font-size: 12px;
-                font-weight: 700;
+                font-size: 13px;
+                font-weight: 500;
             }}
             #colorPickerValue {{
-                background: {palette["chip"]};
-                border: 1px solid {palette["chip_border"]};
-                border-radius: 10px;
+                background: transparent;
+                border: none;
                 color: {palette["text"]};
-                font-size: 12px;
-                font-weight: 700;
+                font-size: 13px;
+                font-weight: 500;
             }}
             #colorPickerHexInput {{
-                background: {palette["chip"]};
+                background: {palette["surface_soft"]};
                 border: 1px solid {palette["chip_border"]};
-                border-radius: 10px;
+                border-radius: 8px;
                 color: {palette["text"]};
                 min-height: 36px;
                 padding: 0 14px;
-                font-size: 12px;
-                font-weight: 700;
+                font-size: 13px;
+                font-weight: 500;
             }}
             #colorPickerHexInput:focus {{
-                border: 1px solid {palette["surface_border"]};
+                border: 1px solid {palette["accent_start"]};
             }}
             """
         )

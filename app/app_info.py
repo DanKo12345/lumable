@@ -4,7 +4,8 @@ APP_NAME = "LumaBLE"
 APP_AUTHOR = "dollza"
 APP_AUTHOR_SIGNATURE = "by dollza"
 APP_ORGANIZATION = "LumaBLE"
-APP_VERSION = "0.4.7"
+APP_VERSION = "0.5.0"
+APP_VERSION_STAGE = "beta"
 # LumaBLE currently ships as a beta, so the updater must offer GitHub releases
 # marked ``prerelease: true`` — otherwise a beta user would never see the next
 # beta. This is a property of the build, not a user-facing channel switch; flip

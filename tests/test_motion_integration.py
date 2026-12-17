@@ -106,23 +106,16 @@ def test_combo_popup_restores_scrollbar_policy_when_reduced(preserve_motion_poli
 def test_onboarding_open_and_tour_transition_land_final_state_when_reduced(preserve_motion_policy) -> None:
     """Reduced motion completes the welcome opening and moves the spotlight
     without leaving a position or scroll animation running."""
+    from types import SimpleNamespace
+
+    from app.onboarding_controller import OnboardingController
     from app.widgets.onboarding_overlay import OnboardingOverlay
 
     policy = preserve_motion_policy
     policy.set_provider(None)
     policy.set_mode("reduced")
 
-    labels = {
-        "skip": "Skip",
-        "tour": "Tour",
-        "back": "Back",
-        "next": "Next",
-        "finish": "Finish",
-        "tour_steps": [
-            {"section": "color", "target": "missing", "title": "One", "body": "First"},
-            {"section": "settings", "target": "missing", "title": "Two", "body": "Second"},
-        ],
-    }
+    labels = OnboardingController(SimpleNamespace(_tr=lambda key: key)).labels()
     app = QApplication.instance() or QApplication([])
     parent = QWidget()
     parent.resize(900, 700)
@@ -141,6 +134,9 @@ def test_onboarding_open_and_tour_transition_land_final_state_when_reduced(prese
         app.processEvents()
         assert overlay._tour_index == 0
         assert overlay._spot_anim.state() == QAbstractAnimation.Stopped
+        assert overlay._play.accessibleName() == labels["pause"]
+        overlay._play.click()
+        assert overlay._play.accessibleName() == labels["resume"]
     finally:
         overlay.hide()
         parent.deleteLater()

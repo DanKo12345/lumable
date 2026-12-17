@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, Qt, Signal
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -13,49 +13,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.theme import overlay_panel_colors, qcolor_from_token, theme_manager
+from app.theme import theme_manager
+from app.widgets.accent_switch import AccentSwitch
 from app.widgets.animation_helpers import play_or_complete
-from app.widgets.liquid_button import LiquidButton
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, dialog_header
 from app.widgets.themed_line_edit import ThemedLineEdit
 
 
-class _ProfileActionPanel(QFrame):
-    RADIUS = 24.0
-
+class _ProfileActionPanel(StudioPanel):
     def __init__(self, parent: QWidget | None = None, *, height: int = 248) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WA_TranslucentBackground)
         # Width is fixed for a stable dialog shape, but the height only sets a
         # floor: long localized messages must be able to grow the panel instead
         # of being clipped.
         self.setFixedWidth(460)
         self.setMinimumHeight(height)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Minimum)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
-
-        fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        panel_top, panel_bottom = overlay_panel_colors()
-        fill.setColorAt(0.0, panel_top)
-        fill.setColorAt(1.0, panel_bottom)
-        painter.fillPath(path, fill)
-
-        shine = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        shine.setColorAt(0.0, QColor(255, 255, 255, 28 if theme_manager.is_dark else 60))
-        shine.setColorAt(0.48, QColor(255, 255, 255, 6 if theme_manager.is_dark else 16))
-        shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillPath(path, shine)
-
-        border = qcolor_from_token(theme_manager.palette["surface_border"])
-        border.setAlpha(96 if theme_manager.is_dark else 108)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawPath(path)
 
 
 class ProfileRenameOverlay(QWidget):
@@ -80,48 +54,40 @@ class ProfileRenameOverlay(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addStretch(1)
-        self._panel = _ProfileActionPanel(self, height=258)
+        self._panel = _ProfileActionPanel(self, height=214)
         layout.addWidget(self._panel, 0, Qt.AlignCenter)
         layout.addStretch(1)
 
         panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(28, 24, 28, 24)
-        panel_layout.setSpacing(14)
-        title = QLabel(labels["title"], self._panel)
-        title.setObjectName("profileActionTitle")
-        title.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
-        panel_layout.addWidget(title)
-
-        field_box = QFrame(self._panel)
-        field_box.setObjectName("profileActionFieldBox")
-        field_layout = QVBoxLayout(field_box)
-        field_layout.setContentsMargins(16, 12, 16, 12)
-        field_layout.setSpacing(8)
-        field_label = QLabel(labels["prompt"], field_box)
+        panel_layout.setContentsMargins(24, 16, 24, 18)
+        panel_layout.setSpacing(10)
+        panel_layout.addLayout(dialog_header(QLabel(labels["title"]), "pencil", self.close_overlay))
+        field_label = QLabel(labels["prompt"])
         field_label.setObjectName("profileActionFieldLabel")
-        self.name_input = ThemedLineEdit(field_box)
+        field_label.setWordWrap(True)
+        self.name_input = ThemedLineEdit(self._panel)
+        field_label.setBuddy(self.name_input)
         self.name_input.setObjectName("profileActionInput")
         self.name_input.setText(current_name)
         self.name_input.selectAll()
         self.name_input.returnPressed.connect(self._accept)
-        field_layout.addWidget(field_label)
-        field_layout.addWidget(self.name_input)
-        panel_layout.addWidget(field_box)
+        panel_layout.addWidget(field_label)
+        panel_layout.addWidget(self.name_input)
         panel_layout.addStretch(1)
+        self._actions(panel_layout, labels["ok"], self._accept, "accent")
 
-        buttons = QHBoxLayout()
-        buttons.setSpacing(18)
-        buttons.addStretch(1)
-        cancel_button = LiquidButton(labels["cancel"], "ghost", self._panel)
-        cancel_button.setFixedSize(136, 42)
-        cancel_button.clicked.connect(self.close_overlay)
-        ok_button = LiquidButton(labels["ok"], "accent", self._panel)
-        ok_button.setFixedSize(136, 42)
-        ok_button.clicked.connect(self._accept)
-        buttons.addWidget(cancel_button)
-        buttons.addWidget(ok_button)
-        buttons.addStretch(1)
-        panel_layout.addLayout(buttons)
+    def _actions(self, layout, label, accept, role):
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addStretch(1)
+        self._cancel_button = StudioAction(self._labels["cancel"])
+        self._cancel_button.clicked.connect(self.close_overlay)
+        row.addWidget(self._cancel_button)
+        self._confirm_button = StudioAction(label, "trash-2" if role == "danger" else "check", role=role)
+        self._confirm_button.setMinimumWidth(96)
+        self._confirm_button.clicked.connect(accept)
+        row.addWidget(self._confirm_button)
+        layout.addLayout(row)
 
     def open(self) -> None:
         parent = self.parentWidget()
@@ -187,30 +153,24 @@ class ProfileRenameOverlay(QWidget):
         palette = theme_manager.palette
         self.setStyleSheet(
             f"""
-            #profileActionTitle {{
-                color: {palette["text"]};
-                font-size: 21px;
-                font-weight: 800;
+            #profileActionFieldLabel, #profileActionMessage {{
+                color: {palette["text_soft"]};
+                font-size: 14px;
+                background: transparent;
             }}
-            #profileActionFieldBox {{
-                background: {palette["field"]};
-                border: 1px solid {palette["field_border"]};
-                border-radius: 16px;
+            #profileMessageScroll, #profileMessageScroll > QWidget {{
+                background: transparent;
+                border: none;
             }}
-            #profileActionFieldLabel {{
-                color: {palette["text"]};
-                font-size: 12px;
-                font-weight: 800;
-            }}
+            #profileActionInput:focus {{ border: 1px solid {palette["accent_start"]}; }}
             #profileActionInput {{
                 background: {palette["field"]};
                 border: 1px solid {palette["field_border"]};
-                border-radius: 14px;
+                border-radius: 8px;
                 color: {palette["text"]};
                 padding: 0 14px;
                 min-height: 40px;
-                font-size: 13px;
-                font-weight: 700;
+                font-size: 14px;
                 selection-background-color: {palette["list_sel"]};
                 selection-color: {palette["text"]};
             }}
@@ -247,34 +207,24 @@ class ProfileConfirmOverlay(ProfileRenameOverlay):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addStretch(1)
-        self._panel = _ProfileActionPanel(self, height=218)
+        self._panel = _ProfileActionPanel(self, height=192)
         layout.addWidget(self._panel, 0, Qt.AlignCenter)
         layout.addStretch(1)
 
         panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(28, 22, 28, 22)
+        panel_layout.setContentsMargins(24, 16, 24, 18)
         panel_layout.setSpacing(12)
-
-        title_row = QHBoxLayout()
-        title_row.setSpacing(10)
-        title_row.addStretch(1)
-        warning_icon = QLabel("\u26a0\ufe0f", self._panel)
-        warning_icon.setObjectName("profileActionWarningIcon")
-        warning_icon.setFixedSize(30, 30)
-        warning_icon.setAlignment(Qt.AlignCenter)
-        title = QLabel(labels["title"], self._panel)
-        title.setObjectName("profileActionTitle")
-        title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self._title_label = title
-        title_row.addWidget(warning_icon, 0, Qt.AlignVCenter)
-        title_row.addWidget(title, 0, Qt.AlignVCenter)
-        title_row.addStretch(1)
-
+        self._title_label = QLabel(labels["title"])
+        self._title_label.setMinimumHeight(36)
+        danger = confirm_role == "danger"
+        panel_layout.addLayout(dialog_header(
+            self._title_label, "trash-2" if danger else "circle-dot", self.close_overlay, danger=danger
+        ))
         message = QLabel(labels["message"])
         message.setObjectName("profileActionMessage")
+        message.setTextFormat(Qt.PlainText)
         message.setWordWrap(True)
-        message.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
-        message.setFixedWidth(382)  # fixed width keeps the wrap predictable
+        message.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self._message_label = message
 
         # A compact scroll around the message: it sizes to the text and scrolls
@@ -290,50 +240,31 @@ class ProfileConfirmOverlay(ProfileRenameOverlay):
         msg_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         msg_scroll.setAttribute(Qt.WA_TranslucentBackground)
         msg_scroll.viewport().setAutoFillBackground(False)
-        msg_scroll.setFixedWidth(382 + 16)  # leave room for the scrollbar
+        msg_scroll.setFixedWidth(412)  # leave room for the scrollbar
         msg_scroll.setWidget(message)
 
-        panel_layout.addLayout(title_row)
         panel_layout.addStretch(1)
         panel_layout.addWidget(msg_scroll, 0, Qt.AlignHCenter)
 
         # Optional choice attached to the confirmation (e.g. whether the strip
         # being replaced stays connected). Checked by default so the existing
         # behaviour is what happens when the user just confirms.
-        self._toggle: LiquidButton | None = None
+        self._toggle = None
         if toggle_label:
-            toggle = LiquidButton(toggle_label, "accent_soft" if toggle_checked else "ghost", self._panel)
-            toggle.setCheckable(True)
-            toggle.setChecked(bool(toggle_checked))
-            toggle.setMinimumHeight(38)
-            toggle.toggled.connect(
-                lambda on, button=toggle: button.set_role("accent_soft" if on else "ghost")
-            )
-            self._toggle = toggle
+            toggle = self._toggle = AccentSwitch()
+            toggle.setChecked(toggle_checked)
+            toggle.setAccessibleName(toggle_label)
+            row = QHBoxLayout()
+            text = QLabel(toggle_label)
+            text.setWordWrap(True)
+            text.setObjectName("profileActionFieldLabel")
+            text.setBuddy(toggle)
+            row.addWidget(text, 1)
+            row.addWidget(toggle)
+            panel_layout.addLayout(row)
             self._panel.setMinimumHeight(self._panel.minimumHeight() + 52)
-            panel_layout.addSpacing(2)
-            panel_layout.addWidget(toggle)
-
         panel_layout.addStretch(1)
-
-        buttons = QHBoxLayout()
-        buttons.setSpacing(20)
-        buttons.addStretch(1)
-        cancel_button = LiquidButton(labels["cancel"], "ghost", self._panel)
-        cancel_button.setFixedSize(144, 42)
-        cancel_button.clicked.connect(self.close_overlay)
-        self._cancel_button = cancel_button
-        # The same dialog confirms both constructive actions ("make primary",
-        # "try driver") and destructive ones (delete) — the caller picks the
-        # role so a destructive confirm reads as red, not as the default action.
-        confirm_button = LiquidButton(labels["confirm"], confirm_role, self._panel)
-        confirm_button.setFixedSize(156, 42)
-        confirm_button.clicked.connect(self._accept_confirm)
-        self._confirm_button = confirm_button
-        buttons.addWidget(cancel_button)
-        buttons.addWidget(confirm_button)
-        buttons.addStretch(1)
-        panel_layout.addLayout(buttons)
+        self._actions(panel_layout, labels["confirm"], self._accept_confirm, confirm_role)
 
     def open(self) -> None:
         parent = self.parentWidget()
@@ -354,14 +285,9 @@ class ProfileConfirmOverlay(ProfileRenameOverlay):
         if getattr(self, "_message_scroll", None) is None:
             return  # not built yet (an early resizeEvent during construction)
         message = self._message_label
-        # heightForWidth ignores the label's own QSS padding (8px 14px) + border,
-        # so measure the text on the real content width and add the box padding.
-        content_width = 382 - 2 * 14 - 2
-        text_height = QFontMetrics(message.font()).boundingRect(
-            0, 0, content_width, 100_000, int(Qt.TextWordWrap), message.text()
-        ).height()
-        wrapped = max(58, text_height + 2 * 8 + 2 + 6)
-        message.setFixedSize(382, wrapped)
+        width = self._message_scroll.width() - 16
+        wrapped = max(58, message.heightForWidth(width) + 4)
+        message.setFixedSize(width, wrapped)
         visible = wrapped
         parent = self.parentWidget()
         if parent is not None:
@@ -392,30 +318,3 @@ class ProfileConfirmOverlay(ProfileRenameOverlay):
         # Emitted before close_overlay, so a slot can still read toggle_checked().
         self.confirmed.emit()
         self.close_overlay()
-
-    def _apply_style(self) -> None:
-        super()._apply_style()
-        palette = theme_manager.palette
-        self.setStyleSheet(
-            self.styleSheet()
-            + f"""
-            #profileActionWarningIcon {{
-                color: #ffd66e;
-                font-size: 22px;
-                font-weight: 800;
-            }}
-            #profileMessageScroll, #profileMessageScroll > QWidget {{
-                background: transparent;
-                border: none;
-            }}
-            #profileActionMessage {{
-                color: {palette["text"]};
-                font-size: 12px;
-                font-weight: 600;
-                background: {palette["field"]};
-                border: 1px solid {palette["field_border"]};
-                border-radius: 14px;
-                padding: 8px 14px;
-            }}
-            """
-        )

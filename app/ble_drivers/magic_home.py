@@ -50,6 +50,7 @@ MAGIC_HOME_EFFECTS: tuple[EffectPreset, ...] = (
 
 class MagicHomeDriver(lednet_classic.LednetClassicState, LedBleDriver):
     id = "magic_home"
+    brightness_via_rgb = True
     display_name = "Magic Home BLE"
     transport = "BLE"
     protocol_notes = (

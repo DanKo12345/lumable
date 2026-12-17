@@ -92,9 +92,6 @@ class ColorStreamEngine(QObject):
     def set_smoothing(self, smoothing: float) -> None:
         self._smoother.set_smoothing(smoothing)
 
-    def set_send_interval_ms(self, interval_ms: int) -> None:
-        self._send_interval_ms = max(33, int(interval_ms))
-
     def is_running(self) -> bool:
         return self._timer.isActive()
 

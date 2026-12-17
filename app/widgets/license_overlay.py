@@ -8,7 +8,6 @@ from PySide6.QtCore import (
     QEvent,
     QPointF,
     QPropertyAnimation,
-    QRectF,
     Qt,
     QThread,
     QTimer,
@@ -28,7 +27,6 @@ from PySide6.QtWidgets import (
 
 from app.motion_policy import motion_policy
 from app.theme import (
-    overlay_panel_colors,
     pro_badge_tokens,
     qcolor_from_token,
     theme_manager,
@@ -37,7 +35,8 @@ from app.widgets.animation_helpers import play_or_complete
 from app.widgets.celebration_overlay import CelebrationOverlay
 from app.widgets.clickable_label import ClickableLabel
 from app.widgets.icon_tile import IconTile
-from app.widgets.liquid_button import LiquidButton
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, close_button
 from app.widgets.themed_line_edit import ThemedLineEdit
 
 # Panel heights: value-first (all benefits shown) collapses to the buy CTA; the
@@ -83,47 +82,12 @@ class _ActivateWorker(QThread):
         self.done.emit(bool(ok), str(message))
 
 
-class _LicensePanel(QFrame):
-    RADIUS = 24.0
-
+class _LicensePanel(StudioPanel):
     def __init__(self, width: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WA_TranslucentBackground)
         # Fixed width; the owner controls height (min/max) so the panel can fit a
         # short window with its centre scrolling.
         self.setFixedWidth(width)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
-
-        fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        panel_top, panel_bottom = overlay_panel_colors()
-        fill.setColorAt(0.0, panel_top)
-        fill.setColorAt(1.0, panel_bottom)
-        painter.fillPath(path, fill)
-
-        shine = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        shine.setColorAt(0.0, QColor(255, 255, 255, 30 if theme_manager.is_dark else 62))
-        shine.setColorAt(0.48, QColor(255, 255, 255, 6 if theme_manager.is_dark else 16))
-        shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillPath(path, shine)
-
-        # Soft accent halo behind the title for a more premium, branded feel.
-        halo = QRadialGradient(rect.center().x(), rect.top() + rect.height() * 0.16, rect.width() * 0.6)
-        accent = qcolor_from_token(theme_manager.palette["accent_start"])
-        halo.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 60 if theme_manager.is_dark else 46))
-        halo.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
-        painter.fillPath(path, halo)
-
-        border = qcolor_from_token(theme_manager.palette["surface_border"])
-        border.setAlpha(98 if theme_manager.is_dark else 110)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawPath(path)
 
 
 class _ProEmblem(QWidget):
@@ -359,14 +323,11 @@ class LicenseOverlay(QWidget):
             header.addWidget(title_row, 1, Qt.AlignVCenter)
             self._title_label = title
             self._title_pro_label = pro_title
-        self._close_button = ClickableLabel("✕", self._panel)
+        self._close_button = close_button(self.close_overlay)
         self._close_button.setObjectName("licenseClose")
-        self._close_button.setFixedSize(32, 32)
-        self._close_button.setAlignment(Qt.AlignCenter)
-        self._close_button.setCursor(Qt.PointingHandCursor)
         self._close_button.setToolTip(self._labels.get("close", ""))
         self._close_button.setAccessibleName(self._labels.get("close", "Close"))
-        self._close_button.clicked.connect(self.close_overlay)
+
         header.addWidget(self._close_button, 0, Qt.AlignTop | Qt.AlignRight)
         panel_layout.addLayout(header)
 
@@ -461,18 +422,15 @@ class LicenseOverlay(QWidget):
         centre_layout.addStretch(1)
 
     def _build_footer(self, panel_layout: QVBoxLayout, active: bool) -> None:
-        self.buy_button = LiquidButton(self._labels.get("buy", ""), "premium", self._panel)
-        self.buy_button.set_icon_kind("crown")
+        self.buy_button = StudioAction(self._labels.get("buy", ""), "crown", role="premium", parent=self._panel)
         self.buy_button.clicked.connect(self._show_buy_message)
-        self._activate_button = LiquidButton(
-            self._labels.get("activate", ""),
-            "accent",
-            self._panel,
+        self._activate_button = StudioAction(
+            self._labels.get("activate", ""), "key", role="accent", parent=self._panel
         )
         self._activate_button.clicked.connect(self._activate)
 
         if active:
-            ok_button = LiquidButton(self._labels.get("ok", ""), "ghost", self._panel)
+            ok_button = StudioAction(self._labels.get("ok", ""), role="ghost", parent=self._panel)
             self._cancel_button = ok_button
             ok_button.setMinimumSize(140, 40)
             ok_button.clicked.connect(self.close_overlay)
@@ -514,10 +472,8 @@ class LicenseOverlay(QWidget):
             reveal_layout = QHBoxLayout(self._reveal_row)
             reveal_layout.setContentsMargins(0, 0, 0, 0)
             reveal_layout.setSpacing(10)
-            self._back_button = LiquidButton(
-                self._labels.get("back", ""),
-                "ghost",
-                self._panel,
+            self._back_button = StudioAction(
+                self._labels.get("back", ""), "chevron-left", role="ghost", parent=self._panel,
             )
             self._cancel_button = self._back_button
             self._back_button.setMinimumSize(120, 40)
@@ -940,16 +896,6 @@ class LicenseOverlay(QWidget):
                 border: none;
                 min-height: 1px;
                 max-height: 1px;
-            }}
-            #licenseClose {{
-                color: {palette["muted"]};
-                font-size: 15px;
-                font-weight: 700;
-                border-radius: 10px;
-            }}
-            #licenseClose:hover {{
-                color: {palette["text"]};
-                background: {palette["field"]};
             }}
             #licenseKeyChip {{
                 color: {palette["text"]};

@@ -5,11 +5,11 @@ import pytest
 np = pytest.importorskip("numpy")
 
 from app.music_controller import (  # noqa: E402  (after importorskip)
-    MusicController,
     MusicOptions,
-    analyze_block,
     beat_ratio_for_sensitivity,
 )
+from app.music_devices import _open_recorder_source, _resolve_sd_input  # noqa: E402
+from app.music_spectrum import analyze_block  # noqa: E402
 
 _SR = 48000
 _N = 1024
@@ -18,6 +18,20 @@ _N = 1024
 def _sine(freq: float, amp: float = 0.5):
     t = np.arange(_N) / _SR
     return amp * np.sin(2 * np.pi * freq * t)
+
+
+@pytest.mark.parametrize("channels", [1, 2, 6])
+@pytest.mark.parametrize("rate", [8000, 48000])
+def test_band_slices_match_frequency_limits_without_mutating_input(channels, rate):
+    n = 2400
+    samples = np.random.default_rng(42).standard_normal((n, channels), dtype=np.float32)
+    samples.flags.writeable = False
+    mono = samples.mean(axis=1)
+    spectrum = np.abs(np.fft.rfft(mono * np.hanning(n).astype(np.float32)))
+    hz = np.fft.rfftfreq(n, 1 / rate)
+    bands = [(20, 250), (250, 2000), (2000, 16000)]
+    expected = tuple(float(spectrum[(hz >= low) & (hz < high)].sum()) for low, high in bands)
+    assert analyze_block(samples, rate) == (*expected, float(np.sqrt(np.mean(mono * mono))))
 
 
 def test_bass_tone_is_bass_dominant() -> None:
@@ -94,7 +108,7 @@ class _FakeSc:
 
 def test_system_source_uses_speaker_loopback() -> None:
     sc = _FakeSc()
-    dev = MusicController._open_recorder_source(sc, MusicOptions(source="system", device_name=""))
+    dev = _open_recorder_source(sc, MusicOptions(source="system", device_name=""))
     assert dev.name == "loopback:default-speaker"
     assert ("get_microphone", "default-speaker", True) in sc.calls
 
@@ -113,10 +127,10 @@ def test_resolve_sd_input_matches_input_by_name() -> None:
         {"name": "Microphone (RODE NT-USB)", "max_input_channels": 1},
     ])
     # Skips the output-only device, matches the mic by substring -> its index.
-    assert MusicController._resolve_sd_input(sd, "RODE") == 1
+    assert _resolve_sd_input(sd, "RODE") == 1
 
 
 def test_resolve_sd_input_defaults_to_none() -> None:
     sd = _FakeSd([{"name": "Mic", "max_input_channels": 2}])
-    assert MusicController._resolve_sd_input(sd, "") is None            # empty -> default input
-    assert MusicController._resolve_sd_input(sd, "Nonexistent") is None  # no match -> default input
+    assert _resolve_sd_input(sd, "") is None            # empty -> default input
+    assert _resolve_sd_input(sd, "Nonexistent") is None  # no match -> default input

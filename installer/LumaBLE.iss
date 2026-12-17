@@ -1,6 +1,6 @@
 #define MyAppName "LumaBLE"
 #ifndef MyAppVersion
-#define MyAppVersion "0.4.7"
+#define MyAppVersion "0.5.0"
 #endif
 #ifndef MyAppId
 #define MyAppId "{{9F04E5C5-2B4B-43E4-A0E8-2CB916B0E8E8}"
@@ -48,7 +48,7 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\dist\LumaBLE\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\LumaBLE\*"; DestDir: "{app}"; Excludes: "LumaBLE.portable"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 ; A PyInstaller update replaces the complete bundled runtime. Removing the old

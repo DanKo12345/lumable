@@ -80,7 +80,7 @@ def test_first_run_tour_is_remembered_after_it_finishes(window) -> None:
     assert window._onboarding.overlay is None
 
 
-def test_the_tour_reveals_real_sections_and_scrolls_to_diagnostics(window, tour) -> None:
+def test_the_tour_reveals_real_sections_and_opens_diagnostics(window, tour) -> None:
     tour._begin_tour()
     QApplication.instance().processEvents()
 
@@ -93,7 +93,8 @@ def test_the_tour_reveals_real_sections_and_scrolls_to_diagnostics(window, tour)
 
     assert window._section_stack.currentWidget() is window._nav_pages["settings"]
     assert tour._target is window.diagnostics_card
-    assert window.body_scroll.verticalScrollBar().value() > 0
+    assert window.diagnostics_card.isVisible()
+    assert not window.settings_panel.overview.isVisible()
     assert QRectF(tour.rect()).intersects(tour._spotlight_rect)
 
 
@@ -262,8 +263,13 @@ def test_programmatic_scrolling_moves_through_intermediate_frames(
     overlay.sectionRequested.connect(lambda key: select_section(window, key))
     overlay.open()
     overlay._begin_tour()
+    # The full diagnostics page now fits without scrolling. Exercise the
+    # actual command row near its bottom on a short viewport instead.
+    window.resize(1120, 530)
     overlay._go_tour_step(6)
     QApplication.instance().processEvents()
+    overlay._tour_steps[6]["target"] = "check_update_button"
+    overlay._settle_tour_step()
     bar = window.body_scroll.verticalScrollBar()
     samples = [bar.value()]
 
@@ -565,33 +571,68 @@ def test_the_connection_demo_changes_no_real_connection_state(window, tour, monk
     tour._go_tour_step(5)
     QApplication.instance().processEvents()
 
-    tour._apply_connection_demo(0.1)
-    assert "#707783" in window.device_status_dot.styleSheet()
-    assert window.device_status.text() == window._tr("onboarding.demo_status_disconnected")
-    tour._apply_connection_demo(0.45)
-    assert "#f5b94a" in window.device_status_dot.styleSheet()
-    assert window.device_status.text() == window._tr("onboarding.demo_status_searching")
-    tour._apply_connection_demo(1.0)
-
+    for phase, state in ((0.1, "disconnected"), (0.45, "searching"), (1.0, "connected")):
+        tour._apply_connection_demo(phase)
+        assert window._tr("onboarding.demo_status_" + state) in tour._demo_status.text()
+        assert window.device_status.text() == original_status
+        assert window.device_status_hint.text() == original_hint
+        assert window.device_status_dot.styleSheet() == original_dot
     assert (window._is_connected, window._connect_in_progress, window._devices) == before
     assert calls == []
-    assert window.device_status.text() == window._tr("onboarding.demo_status_connected")
-    assert window.device_status_hint.text() == window._tr("onboarding.demo_strip_name")
-    assert window._tr("onboarding.demo_status_connected") in window.device_status.text()
-    assert tour._target is window.device_status_card
-    status_top = tour.mapFromGlobal(window.device_status_card.mapToGlobal(QPoint(0, 0)))
+    assert tour._target is window.strip_remote
+    status_top = tour.mapFromGlobal(window.strip_remote.mapToGlobal(QPoint(0, 0)))
     assert tour._spotlight_rect == QRectF(
-        status_top.x(),
-        status_top.y(),
-        window.device_status_card.width(),
-        window.device_status_card.height(),
+        status_top.x(), status_top.y(), window.strip_remote.width(), window.strip_remote.height()
     )
+    assert not tour._spotlight_rect.intersects(QRectF(tour._tip.geometry()))
 
     tour._go_tour_step(6)
     QApplication.instance().processEvents()
     assert window.device_status.text() == original_status
     assert window.device_status_hint.text() == original_hint
     assert window.device_status_dot.styleSheet() == original_dot
+
+
+def test_autoplay_can_pause_and_resume_without_advancing(window, tour):
+    tour._begin_tour()
+    QApplication.processEvents()
+    assert tour._autoplay_timer.isActive()
+    tour._play.click()
+    assert not tour._autoplay_timer.isActive()
+    tour._auto_next()
+    assert tour._tour_index == 0
+    tour._play.click()
+    assert tour._autoplay_timer.isActive()
+    assert tour._tour_index == 0
+
+
+@pytest.mark.parametrize("size", [(1320, 860), (860, 420)])
+def test_guide_stays_clear_of_each_highlight(window, tour, size):
+    window.resize(*size)
+    QApplication.processEvents()
+    tour._begin_tour()
+    for i in range(len(tour._tour_steps)):
+        tour._go_tour_step(i)
+        QTest.qWait(120)
+        assert not tour._spotlight_rect.isEmpty(), i
+        assert not tour._spotlight_rect.intersects(QRectF(tour._tip.geometry())), i
+        assert tour.rect().contains(tour._tip.geometry())
+        for label in (tour._tip_title, tour._tip_body):
+            assert label.heightForWidth(label.width()) <= label.height() + 1, (i, label.text())
+
+
+def test_replaying_guide_from_devices_returns_to_devices(window, preserve_motion_policy):
+    select_section(window, "settings")
+    window.settings_panel.open_detail("devices")
+    window.show_onboarding()
+    guide = window._onboarding.overlay
+    guide._begin_tour()
+    guide._go_tour_step(6)
+    QApplication.processEvents()
+    guide._finish()
+    QApplication.processEvents()
+    assert window.device_card.isVisible()
+    assert not window.diagnostics_card.isVisible()
 
 
 def test_manual_navigation_stops_autoplay_from_moving_under_the_user(window, tour) -> None:
@@ -610,8 +651,14 @@ def test_manual_navigation_stops_autoplay_from_moving_under_the_user(window, tou
 
 
 def test_finishing_a_reopened_tour_restores_the_page_and_scroll(window, tour) -> None:
+    from tools.shoot_screen import DEMOS
+
+    DEMOS["automations"](window)
+    window.resize(860, 640)
     select_section(window, "automations")
+    QApplication.processEvents()
     window.body_scroll.verticalScrollBar().setValue(17)
+    assert window.body_scroll.verticalScrollBar().value() == 17
     # The overlay captured Color at construction, so this test explicitly makes
     # the remembered destination the one a reopened About-tour would carry.
     tour._initial_section = "automations"
@@ -625,3 +672,15 @@ def test_finishing_a_reopened_tour_restores_the_page_and_scroll(window, tour) ->
 
     assert window._section_stack.currentWidget() is window._nav_pages["automations"]
     assert window.body_scroll.verticalScrollBar().value() == 17
+
+
+def test_rule_tour_temporarily_leaves_the_journal(window, tour) -> None:
+    window._automation_ui.show_tab("journal")
+    tour._begin_tour()
+    tour._go_tour_step(3)
+    QApplication.processEvents()
+    assert window.automations_rules_card.isVisible()
+    tour._finish()
+    QApplication.processEvents()
+    assert not window.automations_journal_card.isHidden()
+    assert window.automations_tabs.current_key() == "journal"

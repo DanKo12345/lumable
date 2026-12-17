@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -110,6 +110,29 @@ def test_set_scenes_rebuild_keeps_the_active_mark() -> None:
     finally:
         grid.deleteLater()
         app.processEvents()
+
+
+def test_colour_band_and_menu_have_distinct_hit_targets() -> None:
+    app = _app()
+    grid = SceneTileGrid()
+    grid.set_scenes(_entries(1))
+    grid.resize(720, 180)
+    grid.show()
+    app.processEvents()
+    applies = []
+    menus = []
+    grid.scene_activated.connect(applies.append)
+    grid.scene_menu_requested.connect(lambda scene_id, pos: menus.append(scene_id))
+    try:
+        tile = grid.tiles()[0]
+        QTest.mouseClick(tile, Qt.LeftButton, pos=tile._menu_zone().center().toPoint())
+        assert menus == ["id-0"] and not applies
+        QTest.mouseClick(tile, Qt.LeftButton, pos=QPoint(tile.width() // 2, 12))
+        assert applies == ["id-0"]
+        assert not tile.is_active()  # only the controller may confirm activation
+    finally:
+        grid.close()
+        grid.deleteLater()
 
 
 def test_tiles_carry_accessible_names() -> None:

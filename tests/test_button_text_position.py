@@ -211,8 +211,11 @@ def test_a_hovered_label_is_only_scaled_never_redrawn():
 
 def accent_columns(image):
     """Leftmost and rightmost columns of the saturated accent bar."""
-    columns = [x for x in range(image.width()) for y in range(image.height())
-               if max(image.pixelColor(x, y).getRgb()[:3]) - min(image.pixelColor(x, y).getRgb()[:3]) > 60]
+    # The highlight and label are blue too. Only the opaque leading mark
+    # should stay fixed when the translucent highlight expands.
+    columns = [x for x in range(16) for y in range(image.height())
+               if (c := image.pixelColor(x, y)).alpha() > 200
+               and c.blue() - c.red() > 60]
     assert columns, "no accent bar was drawn"
     return min(columns), max(columns)
 
@@ -303,7 +306,7 @@ def test_navigation_click_scales_letters_without_sliding_the_label(dpr):
                 painter.end()
             pixels = [(x, y) for y in range(image.height()) for x in range(round(45*dpr), image.width())
                       if (c := image.pixelColor(x, y)).alpha() > 200
-                      and min(c.red(), c.green(), c.blue()) > 240]
+                      and c.blue() > 240 and c.green() > 175 and c.red() > 125]
             assert pixels, "The frame must contain visible letters"
             bounds.append((min(x for x, y in pixels), max(x for x, y in pixels)))
         assert max(left for left, right in bounds) - min(left for left, right in bounds) <= dpr

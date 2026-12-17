@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -74,9 +75,10 @@ DEMO_SCENES = [
 
 def _isolated_data_dir(theme: str, language: str) -> Path:
     """Point storage at a throwaway directory holding just enough settings."""
+    data_dir = Path(tempfile.mkdtemp(prefix="lumable-shot-"))
+    os.environ.update(LUMABLE_DATA_DIR=str(data_dir), LUMABLE_NO_STARTUP_SERVICES="1", LUMABLE_DISABLE_SCHTASKS="1")
     from app import storage
 
-    data_dir = Path(tempfile.mkdtemp(prefix="lumable-shot-"))
     storage.DATA_DIR = data_dir
     storage.SETTINGS_PATH = data_dir / "settings.json"
     storage.PROFILES_PATH = data_dir / "profiles.json"
@@ -153,10 +155,11 @@ def _apply_automations_demo(window) -> None:
 
 
 def _apply_journal_demo(window) -> None:
-    """The page scrolled to the history card, which is below the fold on any window."""
+    """Show the history tab with sample outcomes."""
     from PySide6.QtWidgets import QApplication
 
     _apply_automations_demo(window)
+    window._automation_ui.show_tab("journal")
     # The page has just been filled in; without letting the layout settle first, the
     # scroll would be computed against geometry that is still all zeroes.
     app = QApplication.instance()
@@ -299,6 +302,10 @@ def _apply_readme_automations_demo(window) -> None:
 
     _apply_automations_demo(window)
     window._settings["automations"]["legacy_bridge"] = False
+    window._settings["scenes"] = [
+        *DEMO_SCENES,
+        {"scene_id": "scene-gone", "name": "Cinema", "state": {"rgb": [140, 108, 255], "brightness": 36}},
+    ]
     window._automations.pause_status = lambda: PAUSE_OFF
     window._automation_ui.sync_controls()
     _show_showcase_connection(window)
@@ -349,15 +356,14 @@ def _apply_music_demo(window) -> None:
     window.music_toggle_button.setChecked(True)
     window.music_toggle_button.setText(window._tr("music.toggle_on"))
     window.music_status_label.setText(window._tr("music.listening"))
-    window.music_controls.setEnabled(True)
-    effect = getattr(window._music_ui, "_controls_effect", None)
-    if effect is not None:
-        effect.setOpacity(1.0)
+    window._music_ui._feeding_a_light = lambda: True
+    window._music_ui._apply_enabled_state()
     window._music_ui._show_preview()
     preview_anim = getattr(window._music_ui, "_preview_anim", None)
     if preview_anim is not None:
         preview_anim.setCurrentTime(preview_anim.totalDuration())
     window.music_preview.set_color(225, 84, 142)
+    window.music_wave.set_signal((0.72, 0.49, 0.24), beat=True)
     for band, level in (("bass", 0.72), ("mid", 0.49), ("treble", 0.24)):
         window.music_band_meters[band].set_state(True, level)
 
@@ -467,8 +473,11 @@ def main(argv: list[str] | None = None) -> int:
             f"{stem}-{args.theme}-{width}x{height}.png"
         )
         out.parent.mkdir(parents=True, exist_ok=True)
+        if args.demo == "preview":
+            window.body_scroll.verticalScrollBar().setValue(0)
         target = getattr(window, "_screenshot_dialog", window)
-        target.grab().save(str(out))
+        if not target.grab().save(str(out)):
+            raise OSError(f"Could not save screenshot: {out}")
         print(out)
     finally:
         window._ble.shutdown()

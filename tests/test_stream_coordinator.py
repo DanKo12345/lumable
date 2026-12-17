@@ -34,6 +34,10 @@ class _Recorder:
     def stop_if_running(self) -> None:
         self.stopped += 1
 
+    def is_running(self) -> bool:
+        # The sidebar checks for a live colour stream before enabling dimming.
+        return False
+
     def note_link_lost(self) -> None:
         self.link_lost += 1
 

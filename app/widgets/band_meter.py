@@ -56,9 +56,6 @@ class BandMeter(QWidget):
     def flash(self) -> float:
         return self._flash
 
-    def is_live(self) -> bool:
-        return self._live
-
     def set_state(self, live: bool, level: float, flash: float = 0.0) -> None:
         self._live = bool(live)
         self._level = max(0.0, min(1.0, float(level)))

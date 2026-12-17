@@ -43,6 +43,31 @@ def test_pixel_offset_is_row_major_bgra() -> None:
     assert r > g and r > b
 
 
+def test_letterbox_refinement_preserves_threshold_and_ignores_alpha() -> None:
+    w, h = 317, 227
+    def pixel(x, y):
+        if y < 17 or y >= 210:
+            return (22, 22, 22)
+        # Both boundary rows are just above the threshold. Keep the centre
+        # brighter so the column averages don't also fall into the dark range.
+        return (23, 0, 0) if y in (17, 209) else (64, 0, 0)
+
+    buf = bytearray(_frame(w, h, pixel))
+    original = bytes(buf)
+    rect = detect_active_rect(buf, w, h)
+    assert (rect.top, rect.bottom) == (17, 210)
+    assert extract_color(buf, w, h) == (64, 0, 0)
+    assert buf == original
+
+
+def test_dense_grid_combines_batches_before_selecting_a_hue() -> None:
+    w, h = 256, 150
+    buf = _frame(w, h, lambda x, y: (255, 0, 0) if y < 64 else (0, 0, 255))
+    assert extract_color(buf, w, h, SampleConfig(edge_weight=0)) == (0, 0, 255)
+    blend = SampleConfig(edge_weight=0, dominant=False)
+    assert extract_color(buf, w, h, blend) == (109, 0, 146)
+
+
 def test_short_buffer_is_black() -> None:
     assert extract_color(b"\x00\x00", 100, 100) == (0, 0, 0)
 

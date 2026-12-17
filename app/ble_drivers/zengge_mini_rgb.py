@@ -16,6 +16,7 @@ WRITE_UUID = "0000ff01-0000-1000-8000-00805f9b34fb"
 
 class ZenggeMiniRGBDriver(LedBleDriver):
     id = "zengge_mini_rgb"
+    brightness_via_rgb = True
     display_name = "Zengge LEDnetWF Mini RGB (0x33)"
     protocol_notes = "Legacy LEDnetWF Mini RGB (0x33); experimental power and brightness-scaled whole-strip RGB."
     experimental = True

@@ -284,6 +284,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         },
     },
     "software_fx": {"effect": "breathing", "speed": 30},
+    "effect_gallery": {"expanded": False, "favorites": []},
     "app_triggers": {"enabled": False, "default": "", "rules": []},
     # 0.3.6 automations. Kept beside the old schedule and app_triggers blocks
     # rather than replacing them: a user who rolls back to 0.3.5 must still find
@@ -618,12 +619,24 @@ def validate_music(data: Any) -> dict[str, Any]:
     }
 
 
+def validate_effect_gallery(data: Any) -> dict[str, Any]:
+    data = data if isinstance(data, dict) else {}
+    items = data.get("favorites")
+    items = items if isinstance(items, list) else []
+    return {
+        "expanded": data.get("expanded") is True,
+        "favorites": list(dict.fromkeys(key for key in items if isinstance(key, str) and 0 < len(key) <= 96))[:512],
+    }
+
+
 def validate_software_fx(data: Any) -> dict[str, Any]:
+    from app.software_effects import EFFECT_KEYS
+
     defaults = DEFAULT_SETTINGS["software_fx"]
     if not isinstance(data, dict):
         data = {}
     effect = _coerce_str(data.get("effect"), str(defaults["effect"]))
-    if effect not in {"breathing", "heartbeat", "rainbow", "candle", "storm", "gradient", "lava", "aurora"}:
+    if effect not in EFFECT_KEYS:
         effect = str(defaults["effect"])
     return {
         "effect": effect,
@@ -906,6 +919,7 @@ def validate_settings(data: Any) -> dict[str, Any]:
         "fusion": validate_fusion(data.get("fusion", DEFAULT_SETTINGS["fusion"])),
         "music": validate_music(data.get("music", DEFAULT_SETTINGS["music"])),
         "software_fx": validate_software_fx(data.get("software_fx", DEFAULT_SETTINGS["software_fx"])),
+        "effect_gallery": validate_effect_gallery(data.get("effect_gallery")),
         "app_triggers": validate_app_triggers(data.get("app_triggers", DEFAULT_SETTINGS["app_triggers"])),
         "automations": validate_automations(data.get("automations", DEFAULT_SETTINGS["automations"])),
         "hotkeys": validate_hotkeys(data.get("hotkeys", DEFAULT_SETTINGS["hotkeys"])),

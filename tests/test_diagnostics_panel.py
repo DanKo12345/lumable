@@ -39,6 +39,7 @@ def test_the_diagnostics_tools_keep_one_action_column(size) -> None:
         window.resize(*size)
         window.show()
         select_section(window, "settings")
+        window.settings_panel.open_detail("diagnostics")
         app.processEvents()
         window.body_scroll.ensureWidgetVisible(window.diagnostics_card, 0, 16)
         app.processEvents()
@@ -69,7 +70,7 @@ def test_report_tools_have_one_primary_command_and_two_accessible_icons() -> Non
         window.show()
         app.processEvents()
 
-        assert window.report_device_button._role == "accent"
+        assert window.report_device_button.accent
         for button in (window.copy_diagnostics_button, window.export_diagnostics_button):
             assert button.text() == ""
             assert button.accessibleName()
@@ -200,6 +201,7 @@ def test_the_report_button_appears_where_the_question_comes_up(monkeypatch) -> N
         # The device card lives on the settings screen; a widget on a screen
         # nobody is looking at reports itself hidden whatever it was told.
         select_section(window, "settings")
+        window.settings_panel.devices.click()
         app.processEvents()
         assert window.save_report_button.isVisible() is False
 

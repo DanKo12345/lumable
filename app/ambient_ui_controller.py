@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics
+from PySide6.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, QSignalBlocker, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QGraphicsOpacityEffect
 
 from app.ambient_controller import AmbientController
@@ -40,8 +40,12 @@ class AmbientUiController:
         self._setup_tune_button_reveal()
         host.ambient_toggle_button.clicked.connect(self._toggle)
         host.ambient_profile_segment.selected.connect(lambda _key: self._on_options_changed())
-        host.ambient_layout_segment.selected.connect(self._set_layout)
-        host.ambient_zone_source_segment.selected.connect(self._set_zone_source)
+        host.ambient_layout_choice.currentIndexChanged.connect(
+            lambda: self._set_layout(host.ambient_layout_choice.currentData())
+        )
+        host.ambient_zone_source_choice.currentIndexChanged.connect(
+            lambda: self._set_zone_source(host.ambient_zone_source_choice.currentData())
+        )
         for index, button in enumerate(host.ambient_zone_color_buttons):
             button.clicked.connect(lambda _checked=False, index=index: self._pick_zone_color(index))
         host.ambient_zone_swap_button.clicked.connect(self._swap_zones)
@@ -116,7 +120,6 @@ class AmbientUiController:
             host.ambient_monitor_combo.setCurrentIndex(monitor_index if monitor_index >= 0 else 0)
             host.ambient_monitor_combo.blockSignals(False)
         self._refresh_value_labels()
-        self._refresh_profile_description()
         self._layout = "zones" if saved.get("layout") == "zones" else "single"
         self._swap_sides = bool(saved.get("swap_sides", False))
         self._zone_colors = validate_zone_colors(saved.get("zone_colors"))
@@ -329,6 +332,9 @@ class AmbientUiController:
             return
         key = "ambient.layout.manual_status" if self.manual_zone_mode() else host._fusion_ui.status_key()
         label.setText(host._tr(key))
+        active = key.startswith("fusion.status.")
+        host.ambient_live_dot.setVisible(active)
+        label.setWordWrap(not active)
         label.setVisible(True)
         self.sync_toggle_label()
         self._refresh_layout()
@@ -363,20 +369,26 @@ class AmbientUiController:
         manual = self.manual_zone_mode()
         host.ambient_layout_row.setVisible(visible)
         host.ambient_layout_divider.setVisible(visible)
-        if host.ambient_layout_segment.current_key() != self._layout:
-            host.ambient_layout_segment.set_current(self._layout, animate=False)
         host.ambient_zone_source_row.setVisible(active)
-        host.ambient_zone_source_divider.setVisible(active)
-        if host.ambient_zone_source_segment.current_key() != self._zone_source:
-            host.ambient_zone_source_segment.set_current(self._zone_source, animate=False)
+        for choice, key in (
+            (host.ambient_layout_choice, self._layout),
+            (host.ambient_zone_source_choice, self._zone_source),
+        ):
+            with QSignalBlocker(choice):
+                choice.setCurrentIndex(choice.findData(key))
         host.ambient_zone_actions.setVisible(active)
         host.ambient_zone_test_button.setVisible(not manual)
-        host.ambient_capture_options.setVisible(not manual)
+        host.ambient_test_divider.setVisible(not manual)
+        if host.ambient_capture_options.isHidden() != manual:
+            host.ambient_capture_options.setVisible(not manual)
+            host.ambient_card.toggle_details(host.ambient_fine_tune.isChecked())
         host.ambient_profile_segment.setEnabled(not manual and can_use("ambient_sync"))
         host.ambient_preview.setVisible(not manual)
         host.ambient_manual_zones.setVisible(manual)
         if manual:
             self._render_manual_zone_colors()
+        else:
+            host.sync_desk.set_manual(None)
         self._refresh_swap_button()
         host.ambient_preview.set_zone_layout(active)
         if active != self._zones_active:
@@ -394,15 +406,10 @@ class AmbientUiController:
 
     def _size_zone_actions(self) -> None:
         host = self._host
-        font = QFont(host.ambient_zone_test_button.font())
-        font.setWeight(QFont.Weight.DemiBold)
-        metrics = QFontMetrics(font)
-        for button, keys in (
-            (host.ambient_zone_test_button, ("test", "stop_test")),
-            (host.ambient_zone_swap_button, ("swap",)),
-        ):
-            width = max(metrics.horizontalAdvance(host._tr(f"ambient.layout.{key}")) for key in keys)
-            button.setMinimumWidth(width + button.iconSize().width() + host._sz(32))
+        host.ambient_zone_test_button.reserve_labels(
+            host._tr("ambient.layout.test"), host._tr("ambient.layout.stop_test")
+        )
+        host.ambient_zone_swap_button.reserve_labels(host._tr("ambient.layout.swap"))
 
     def _set_layout(self, key: str) -> None:
         self._layout = key
@@ -424,7 +431,6 @@ class AmbientUiController:
         swapped = self._swap_sides and not self.manual_zone_mode()
         button.setCheckable(not self.manual_zone_mode())
         button.setChecked(swapped)
-        button.set_role("accent_soft" if swapped else "ghost")
 
     def _reset_zone_source(self) -> None:
         self._zone_source = "screen"
@@ -477,7 +483,9 @@ class AmbientUiController:
 
     def _render_manual_zone_colors(self) -> None:
         host = self._host
-        for index, (button, rgb) in enumerate(zip(host.ambient_zone_color_buttons, self._manual_zone_colors(), strict=True)):
+        colors = self._manual_zone_colors()
+        host.sync_desk.set_manual(colors)
+        for index, (button, rgb) in enumerate(zip(host.ambient_zone_color_buttons, colors, strict=True)):
             color = QColor(*rgb)
             linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in color.getRgbF()[:3]]
             luminance = sum(c * weight for c, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
@@ -544,6 +552,8 @@ class AmbientUiController:
             if manual:
                 key = "ambient.layout.strip" if self._can_write_manual_zones() else "ambient.layout.manual_preview"
             caption.setText(host._tr(key))
+            host.ambient_preview.setAccessibleName(host._tr(key))
+            host.ambient_preview.setToolTip(host._tr(key))
 
     def stats(self) -> dict:
         return {
@@ -706,7 +716,6 @@ class AmbientUiController:
 
     def _on_options_changed(self) -> None:
         self._refresh_value_labels()
-        self._refresh_profile_description()
         self._persist()
         if self._ambient.is_running():
             self._apply_options()
@@ -716,31 +725,35 @@ class AmbientUiController:
         host.ambient_saturation_value.setText(f"{host.ambient_saturation_slider.value()}%")
         host.ambient_smoothing_value.setText(f"{host.ambient_smoothing_slider.value()}%")
 
-    def _refresh_profile_description(self) -> None:
-        label = getattr(self._host, "ambient_profile_description", None)
-        if label is not None:
-            profile_id = self._host.ambient_profile_segment.current_key()
-            label.setText(self._host._tr(f"ambient.profile.{profile_id}_desc"))
+        region = host.ambient_area_selector.current_region()
+        area = host._tr("ambient.full_screen" if region == "full" else f"ambient.region.{region}")
+        host.ambient_fine_tune.setAccessibleDescription(
+            f"{area}     ·     {host._tr('ambient.intensity')} {host.ambient_saturation_slider.value()}%"
+            f"     ·     {host._tr('ambient.smoothness')} {host.ambient_smoothing_slider.value()}%"
+        )
+        host.ambient_fine_tune.update()
 
     def refresh_texts(self) -> None:
         """Refresh dynamic copy after a language change."""
         host = self._host
-        host.ambient_mode_title_label.setText(host._tr("ambient.mode_title"))
+        host.ambient_fine_tune.setText(host._tr("ambient.fine_tune"))
+        host.ambient_profile_segment.set_descriptions(host._tr)
+        self._refresh_value_labels()
         host.ambient_profile_title_label.setText(host._tr("ambient.profile_title"))
-        host.ambient_layout_title.setText(host._tr("ambient.layout.title"))
-        host.ambient_zone_source_title.setText(host._tr("ambient.layout.source"))
-        host.ambient_zone_source_segment.setAccessibleName(host._tr("ambient.layout.source"))
-        host.ambient_zone_source_segment.set_labels(
+        host.ambient_layout_choice.setAccessibleName(host._tr("ambient.layout.title"))
+        host.ambient_profile_segment.setAccessibleName(host._tr("ambient.profile_title"))
+        host.fusion_mode_segment.setAccessibleName(host._tr("ambient.mode_title"))
+        host.ambient_zone_source_choice.setAccessibleName(host._tr("ambient.layout.source"))
+        host.ambient_zone_source_choice.set_labels(
             {key: host._tr(f"ambient.layout.source_{key}") for key in ("screen", "manual")}
         )
         for side, button in zip(("left", "right"), host.ambient_zone_color_buttons, strict=True):
             button.setText(host._tr(f"ambient.layout.{side}"))
-        host.ambient_layout_segment.set_labels(
+        host.ambient_layout_choice.set_labels(
             {key: host._tr(f"ambient.layout.{key}") for key in ("single", "zones")}
         )
         host.ambient_zone_swap_button.setText(host._tr("ambient.layout.swap"))
         self._size_zone_actions()
-        self._refresh_profile_description()
         self.refresh_status()
 
     def _persist(self) -> None:

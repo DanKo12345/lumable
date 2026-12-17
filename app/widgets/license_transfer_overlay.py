@@ -38,7 +38,8 @@ from PySide6.QtWidgets import (
 
 from app.license_transfer import FREED, NOT_FREED, masked_key
 from app.theme import theme_manager
-from app.widgets.liquid_button import LiquidButton
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, close_button, dialog_header
 
 
 class _TransferWorker(QThread):
@@ -73,9 +74,15 @@ class LicenseTransferDialog(QDialog):
         self.setWindowTitle(tr("transfer.title"))
         self.setObjectName("licenseTransferDialog")
         self.setModal(True)
-        self.setMinimumWidth(520)
+        self.setWindowFlag(Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setMinimumWidth(570)
         self._apply_style()
-        layout = QVBoxLayout(self)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        panel = StudioPanel(self)
+        root.addWidget(panel)
+        layout = QVBoxLayout(panel)
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(14)
 
@@ -83,7 +90,8 @@ class LicenseTransferDialog(QDialog):
         self._headline.setObjectName("transferHeadline")
         self._headline.setWordWrap(True)
         self._headline.setTextFormat(Qt.PlainText)
-        layout.addWidget(self._headline)
+        self._dismiss = close_button(self.reject)
+        layout.addLayout(dialog_header(self._headline, "key", self.reject, close_control=self._dismiss))
 
         self._body = QLabel(tr("transfer.body"))
         self._body.setObjectName("transferBody")
@@ -102,11 +110,11 @@ class LicenseTransferDialog(QDialog):
         self._key_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         key_row.addWidget(self._key_label, 1)
 
-        self._reveal = LiquidButton(tr("transfer.reveal"), "ghost", self)
+        self._reveal = StudioAction(tr("transfer.reveal"), role="ghost", parent=self)
         self._reveal.clicked.connect(self._toggle_reveal)
         key_row.addWidget(self._reveal)
 
-        self._copy = LiquidButton(tr("transfer.copy"), "ghost", self)
+        self._copy = StudioAction(tr("transfer.copy"), "copy", role="ghost", parent=self)
         self._copy.clicked.connect(self._copy_key)
         key_row.addWidget(self._copy)
         layout.addWidget(key_box)
@@ -114,11 +122,11 @@ class LicenseTransferDialog(QDialog):
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         buttons.addStretch(1)
-        self._close = LiquidButton(tr("transfer.cancel"), "ghost", self)
+        self._close = StudioAction(tr("transfer.cancel"), role="ghost", parent=self)
         self._close.clicked.connect(self.reject)
         buttons.addWidget(self._close)
 
-        self._confirm = LiquidButton(tr("transfer.confirm"), "accent", self)
+        self._confirm = StudioAction(tr("transfer.confirm"), role="accent", parent=self)
         self._confirm.setDefault(True)
         self._confirm.clicked.connect(self._start)
         buttons.addWidget(self._confirm)
@@ -129,17 +137,12 @@ class LicenseTransferDialog(QDialog):
         self.setStyleSheet(
             f"""
             QDialog#licenseTransferDialog {{
-                background: {palette["surface_strong"]};
-                border: 1px solid {palette["surface_border"]};
+                background: transparent;
                 color: {palette["text"]};
             }}
             QLabel {{
                 background: transparent;
                 color: {palette["text"]};
-            }}
-            QLabel#transferHeadline {{
-                font-size: 17px;
-                font-weight: 800;
             }}
             QLabel#transferBody {{
                 color: {palette["text_soft"]};
@@ -172,9 +175,14 @@ class LicenseTransferDialog(QDialog):
             clipboard.setText(self._key)
 
     # ── the request ───────────────────────────────────────────────────
+    def reject(self) -> None:
+        if self._close.isEnabled():
+            super().reject()
+
     def _start(self) -> None:
         self._confirm.setEnabled(False)
         self._close.setEnabled(False)
+        self._dismiss.setEnabled(False)
         self._headline.setText(self._tr("transfer.working"))
         self._worker = _TransferWorker(self._run_transfer, self)
         self._worker.done.connect(self._finished)
@@ -182,6 +190,7 @@ class LicenseTransferDialog(QDialog):
 
     def _finished(self, outcome: str, key: str) -> None:
         self._close.setEnabled(True)
+        self._dismiss.setEnabled(True)
         if outcome == FREED:
             self.freed = True
             # The key is still on screen, and still worth copying: it is needed

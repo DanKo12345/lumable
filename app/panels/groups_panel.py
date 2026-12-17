@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from app.panels.empty_state import empty_state
 from app.panels.types import PanelHost
-from app.widgets import GlassCard, StaticPopupComboBox
+from app.widgets.settings_studio import SettingsCombo
+from app.widgets.studio_action import StudioAction
 from app.widgets.themed_line_edit import ThemedLineEdit
 
 
@@ -27,17 +28,16 @@ def _section(host: PanelHost, title: str) -> tuple[QWidget, QVBoxLayout, QLabel]
     return section, layout, heading
 
 
-def build_groups_section(host: PanelHost) -> GlassCard:
+def build_groups_section(host: PanelHost) -> QWidget:
     """Name connected strips as one scene target."""
-    host.groups_card = host._card(host._tr("groups.title"), host._tr("groups.subtitle"), icon="combine")
+    host.groups_card = QWidget()
+    layout = QVBoxLayout(host.groups_card)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(host._sz(12))
 
     host.groups_create_section, create_layout, host.groups_create_heading = _section(
         host, host._tr("groups.create_section")
     )
-    host.groups_hint = QLabel(host._tr("groups.hint"))
-    host.groups_hint.setObjectName("sceneHint")
-    host.groups_hint.setWordWrap(True)
-    create_layout.addWidget(host.groups_hint)
 
     # Connected strips are compact two-column choices. A single strip no longer
     # masquerades as a full-width text field, while long setups can still grow
@@ -60,21 +60,22 @@ def build_groups_section(host: PanelHost) -> GlassCard:
     )
     create_layout.addWidget(host.groups_empty_state)
 
+    host.groups_create_row = QWidget()
     create_row = _row(host)
+    host.groups_create_row.setLayout(create_row)
     host.groups_name_field = ThemedLineEdit()
     host.groups_name_field.setPlaceholderText(host._tr("groups.name_placeholder"))
     host.groups_name_field.setMinimumWidth(host._sz(150))
-    host.groups_create_button = host._button(host._tr("groups.create"), "accent")
-    host.groups_create_button.set_icon_kind("plus")
+    host.groups_create_button = StudioAction(host._tr("groups.create"), "plus", role="accent")
+    host.groups_create_button.setMinimumWidth(host._sz(188))
     create_row.addWidget(host.groups_name_field, 1, Qt.AlignVCenter)
     create_row.addWidget(host.groups_create_button, 0, Qt.AlignVCenter)
-    create_layout.addLayout(create_row)
-    host.groups_card.content_layout.addWidget(host.groups_create_section)
+    create_layout.addWidget(host.groups_create_row)
+    layout.addWidget(host.groups_create_section)
 
     separator = QFrame()
     separator.setObjectName("sceneDivider")
     separator.setFrameShape(QFrame.HLine)
-    host.groups_card.content_layout.addWidget(separator)
 
     host.groups_saved_section, saved_layout, host.groups_saved_heading = _section(
         host, host._tr("groups.saved_section")
@@ -82,11 +83,10 @@ def build_groups_section(host: PanelHost) -> GlassCard:
     host.groups_manage_row = QWidget()
     manage_row = _row(host)
     host.groups_manage_row.setLayout(manage_row)
-    host.groups_combo = StaticPopupComboBox(lambda: host._theme_tokens, lambda: host._is_dark)
+    host.groups_combo = SettingsCombo(host, stretch=True)
+    host.groups_combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     host.groups_combo.setMinimumWidth(host._sz(150))
-    host.groups_delete_button = host._button("", "danger")
-    host.groups_delete_button.set_icon_kind("trash-2")
-    host.groups_delete_button.setIconSize(QSize(host._sz(17), host._sz(17)))
+    host.groups_delete_button = StudioAction("", "trash-2", role="danger")
     host.groups_delete_button.setFixedSize(host._sz(42), host._sz(42))
     host.groups_delete_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
     host.groups_delete_button.setAccessibleName(host._tr("groups.delete"))
@@ -99,6 +99,7 @@ def build_groups_section(host: PanelHost) -> GlassCard:
     host.groups_saved_empty.setObjectName("sceneHint")
     host.groups_saved_empty.setWordWrap(True)
     saved_layout.addWidget(host.groups_saved_empty)
-    host.groups_card.content_layout.addWidget(host.groups_saved_section)
+    layout.addWidget(host.groups_saved_section)
 
+    layout.addWidget(separator)
     return host.groups_card

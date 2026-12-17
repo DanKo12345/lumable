@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QTextEdit,
 )
 
 from app import storage
@@ -95,7 +94,6 @@ from app.widgets import (
     AuroraBackground,
     BackupRestoreResultOverlay,
     ColorPickerOverlay,
-    GlassCard,
     LiquidButton,
     LiquidSlider,
     LogsOverlay,
@@ -333,11 +331,7 @@ class MainWindow(QMainWindow):
         self._install_smooth_scroll(self.profile_list, step=46, duration=105)
         self._install_smooth_scroll(self.diagnostics_output, step=54, duration=185)
         self._install_smooth_scroll(self.body_scroll, step=72, duration=210)
-        self.log_output = QTextEdit(self)
-        self.log_output.setObjectName("logOutput")
-        self.log_output.setReadOnly(True)
-        self.log_output.hide()
-        self._ui_feedback = UiFeedback(self, self.log_output, lambda: self._theme_tokens, self._tr)
+        self._ui_feedback = UiFeedback(self, lambda: self._theme_tokens, self._tr)
         self.setCentralWidget(self._aurora)
 
     def _apply_localized_texts(self):
@@ -466,15 +460,10 @@ class MainWindow(QMainWindow):
 
     def _refresh_effect_names(self):
         self._color_ctrl.refresh_effect_names()
-
-    def _refresh_language_options(self):
-        self._ui_localization.refresh_language_options()
+        self.effects_card.refresh()
 
     def _reload_languages(self):
         self._ui_localization.reload_languages()
-
-    def _refresh_localized_log_lines(self):
-        self._ui_localization.refresh_localized_log_lines()
 
     def _set_slider_label_text(self, key: str, text: str):
         label = self._slider_labels.get(key)
@@ -487,9 +476,6 @@ class MainWindow(QMainWindow):
             slider, value = row
             slider.setAccessibleName(text)
             value.set_purpose(text)
-
-    def _card(self, title: str, subtitle: str | None = None, icon: str | None = None) -> GlassCard:
-        return GlassCard(title, subtitle, icon=icon)
 
     def _button(self, text: str, role: str) -> LiquidButton:
         button = LiquidButton(text, role)
@@ -656,9 +642,6 @@ class MainWindow(QMainWindow):
     def _wire_shortcuts(self):
         self._shortcut_controller.wire()
 
-    def _shortcuts_accept_action(self) -> bool:
-        return self._shortcut_controller.accepts_action()
-
     def _handle_power_shortcut(self) -> None:
         self._shortcut_controller.handle_power()
 
@@ -666,7 +649,6 @@ class MainWindow(QMainWindow):
         self._shortcut_controller.handle_quick_mode(mode_key)
 
     def _wire_theme_events(self):
-        self.theme_button.clicked.connect(self._theme_controller.toggle_theme)
         self.language_combo.currentIndexChanged.connect(self._change_language)
         self.performance_combo.currentIndexChanged.connect(self._change_performance)
         self.motion_combo.currentIndexChanged.connect(self._change_motion_mode)
@@ -695,6 +677,9 @@ class MainWindow(QMainWindow):
 
     def _wire_color_events(self):
         self.pick_color_button.clicked.connect(self._pick_color)
+        self.color_wheel.picked.connect(self._set_rgb_channels)
+        self.preview.light_changed.connect(self.desk_preview.set_light)
+        self.preview.light_changed.connect(self._scene_ui.update_readout)
         self.power_button.clicked.connect(self._on_power_button_clicked)
         self.effect_combo.currentIndexChanged.connect(self._queue_selected_effect)
         self.speed_slider.valueChanged.connect(lambda v: self.speed_value.setText(f"{v}%"))
@@ -797,6 +782,7 @@ class MainWindow(QMainWindow):
         self._ble.white_channel_changed.connect(self._show_white_channel)
         self._ble.connected_changed.connect(lambda connected, _address: connected or self._show_white_channel(False))
         self._ble.mirrors_changed.connect(self._ble_events.refresh_mirror_list)
+        self._ble.mirror_lost.connect(self._ble_events.on_mirror_lost)
         self._ble.primary_changed.connect(self._ble_events.on_primary_changed)
         self._ble.protocol_candidate_found.connect(self._offer_protocol_candidate)
         self._reconnect_ctrl.wire()
@@ -807,6 +793,7 @@ class MainWindow(QMainWindow):
         self._update_controller.wire()
 
     def _wire_diagnostics_events(self):
+        self.diagnostics_output.refresh_due.connect(self._diagnostics_ctrl.refresh_view)
         self.copy_diagnostics_button.clicked.connect(self._copy_diagnostics_report)
         self.report_device_button.clicked.connect(self._report_unsupported_device)
         self.export_diagnostics_button.clicked.connect(self._export_diagnostics_report)
@@ -821,9 +808,6 @@ class MainWindow(QMainWindow):
 
     def _toggle_schedule(self, _checked: bool = False) -> None:
         self._schedule_ctrl.toggle_schedule(_checked)
-
-    def _sync_schedule_controls(self) -> None:
-        self._schedule_ctrl.sync_controls()
 
     def _check_schedule(self) -> None:
         self._schedule_ctrl._check_schedule()
@@ -866,16 +850,14 @@ class MainWindow(QMainWindow):
         sync_preview_density(self, animate=False)
 
     def _apply_compact_sidebar(self) -> None:
-        # On a short window the sidebar can't fit its full-height footer, so drop
-        # the secondary status hint and shrink the status card. The primary
-        # status and all nav items stay — nothing is hidden that isn't redundant.
+        # Leave room for the scrollable section list on short windows.
         compact = self.height() < COMPACT_SIDEBAR_HEIGHT
         if compact == getattr(self, "_sidebar_compact", None):
             return
         self._sidebar_compact = compact
         card = getattr(self, "device_status_card", None)
         if card is not None:
-            card.setMinimumHeight(self._sz(32 if compact else 56))
+            card.setMinimumHeight(32 if compact else 52)
         self._set_status_hint_visible(getattr(self, "_status_hint_wanted", True))
 
     def _set_status_hint_visible(self, wanted: bool) -> None:
@@ -886,6 +868,7 @@ class MainWindow(QMainWindow):
         hint = getattr(self, "device_status_hint", None)
         if hint is not None:
             hint.setVisible(wanted and not getattr(self, "_sidebar_compact", False))
+            self.strip_remote.chevron.setVisible(not hint.isHidden())
 
     def _apply_windows_backdrop(self):
         self._window_state.apply_windows_backdrop()
@@ -894,7 +877,10 @@ class MainWindow(QMainWindow):
         return QColor(self.red_slider.value(), self.green_slider.value(), self.blue_slider.value())
 
     def _update_preview(self):
-        self.preview.set_color(self._current_color())
+        color = self._current_color()
+        self.preview.set_color(color)
+        self.color_wheel.set_color(color)
+        self.pick_color_button.setText(color.name().upper())
 
     def _sync_aurora_accent(self, *, enabled: bool | None = None) -> None:
         # Background mechanic (as in v0.2.0): the strip colour glows over the
@@ -920,6 +906,7 @@ class MainWindow(QMainWindow):
 
     def _sync_effect_preview(self, *, reset_phase: bool = False):
         self._color_ctrl.sync_effect_preview(reset_phase=reset_phase)
+        self.effects_card.sync_selection()
 
     def _sync_speed_controls(self):
         self._color_ctrl.sync_speed_controls()
@@ -957,10 +944,13 @@ class MainWindow(QMainWindow):
         picker.closed.connect(closed)
         picker.open()
 
-    def _apply_picked_color(self, color: QColor) -> None:
+    def _set_rgb_channels(self, color: QColor) -> None:
         self.red_slider.setValue(color.red())
         self.green_slider.setValue(color.green())
         self.blue_slider.setValue(color.blue())
+
+    def _apply_picked_color(self, color: QColor) -> None:
+        self._set_rgb_channels(color)
         self._apply_current_color()
 
     def _apply_scene_preset(self, key: str) -> None:
@@ -1148,6 +1138,7 @@ class MainWindow(QMainWindow):
         # The check state still holds the user's preferred power for a live link.
         self.power_button.setChecked(not checked)
         select_section(self, "settings")
+        self.settings_panel.open_detail("devices")
         self._ble_events.connect_or_scan()
 
     def _toggle_power(self):
@@ -1178,6 +1169,9 @@ class MainWindow(QMainWindow):
             pass
 
     def _sync_power_button(self):
+        self.strip_remote.sync_level()
+        self.desk_preview.set_powered(not self._is_connected or self.power_button.isChecked())
+        self._scene_ui.update_readout()
         if not self._is_connected:
             self.power_button.set_role("accent")
             if self._inspect_in_progress:
@@ -1197,10 +1191,17 @@ class MainWindow(QMainWindow):
             return
         self.power_button.setEnabled(True)
         powered_on = self.power_button.isChecked()
-        self.power_button.setText(self._tr("color.power_off") if powered_on else self._tr("color.power_on"))
+        self._set_power_caption()
+
         # When lit, the main action carries the current strip colour ("your
         # light"); when the strip is off it falls back to a neutral glass look.
         self.power_button.set_role("led" if powered_on else "ghost")
+
+    def _set_power_caption(self):
+        page = self._section_stack.currentWidget()
+        section = "ambient" if page in (self._nav_pages["ambient"], self._nav_pages["music"]) else "color"
+        action = "power_off" if self.power_button.isChecked() else "power_on"
+        self.power_button.setText(self._tr(f"{section}.{action}"))
 
     def _on_device_selection_changed(self, _index: int) -> None:
         self._clear_device_problem()
@@ -1274,9 +1275,6 @@ class MainWindow(QMainWindow):
     def _apply_selected_effect(self):
         self._color_ctrl.apply_selected_effect()
 
-    def _toggle_logs(self):
-        self._show_logs_overlay()
-
     def _show_logs_overlay(self):
         if self._logs_overlay is not None:
             self._logs_overlay.raise_()
@@ -1292,18 +1290,6 @@ class MainWindow(QMainWindow):
         overlay.closed.connect(lambda: setattr(self, "_logs_overlay", None))
         overlay.open()
 
-    def _check_for_updates_silent(self):
-        self._update_controller.check_silent()
-
-    def _check_for_updates(self):
-        self._update_controller.check()
-
-    def _handle_update_result(self, result: UpdateResult):
-        self._update_controller.handle_result(result)
-
-    def _open_update_page(self):
-        self._update_controller.open_update_page()
-
     def _change_language(self):
         language = self.language_combo.currentData()
         if language == self.RELOAD_LANGUAGES_ACTION:
@@ -1318,7 +1304,6 @@ class MainWindow(QMainWindow):
         self._queue_preferences("language")
         self.setWindowTitle(self._tr("dialog.title"))
         self._apply_localized_texts()
-        self._refresh_localized_log_lines()
         self._theme_controller.sync_theme_button()
         self.preview.refresh_text()
         self._theme_controller.animate_overlay_fade(snapshot, duration=210)
@@ -1328,9 +1313,6 @@ class MainWindow(QMainWindow):
 
     def _set_active_mode(self, mode_key: str | None, *, update_theme: bool = True):
         self._quick_mode_ctrl.set_active(mode_key, update_theme=update_theme)
-
-    def _current_state_dict(self) -> dict:
-        return self._quick_mode_ctrl.current_state()
 
     def _sync_quick_mode_from_state(self, preferred: str | None = None):
         self._quick_mode_ctrl.sync_from_state(preferred)
@@ -1347,12 +1329,6 @@ class MainWindow(QMainWindow):
     def _activate_custom_quick_mode(self, index: int) -> None:
         self._quick_mode_ctrl.activate_custom(index)
 
-    def _rename_custom_quick_mode(self, index: int) -> None:
-        self._quick_mode_ctrl.rename_custom(index)
-
-    def _finish_rename_custom_quick_mode(self, index: int, name: str) -> None:
-        self._quick_mode_ctrl.finish_rename_custom(index, name)
-
     def _delete_custom_quick_mode(self, index: int) -> None:
         self._quick_mode_ctrl.delete_custom(index)
 
@@ -1362,23 +1338,8 @@ class MainWindow(QMainWindow):
     def _save_custom_quick_mode(self) -> None:
         self._quick_mode_ctrl.save_custom()
 
-    def _finish_save_custom_quick_mode(self, name: str) -> None:
-        self._quick_mode_ctrl.finish_save_custom(name)
-
-    def _next_custom_quick_key(self) -> str:
-        return self._quick_mode_ctrl.next_custom_key()
-
-    def _custom_quick_mode_name(self, mode: dict, index: int) -> str:
-        return self._quick_mode_ctrl.custom_name(mode, index)
-
-    def _quick_mode_keys(self) -> set[str]:
-        return self._quick_mode_ctrl.keys()
-
     def _quick_mode_by_key(self, mode_key: str):
         return self._quick_mode_ctrl.by_key(mode_key)
-
-    def _mode_key(self, mode) -> str:
-        return self._quick_mode_ctrl.mode_key(mode)
 
     def _mode_payload(self, mode) -> dict:
         return self._quick_mode_ctrl.payload(mode)
@@ -1386,14 +1347,8 @@ class MainWindow(QMainWindow):
     def _quick_mode_effect_code(self, mode) -> int | None:
         return self._quick_mode_ctrl.effect_code(mode)
 
-    def _quick_mode_matches(self, mode, state: dict) -> bool:
-        return self._quick_mode_ctrl.matches(mode, state)
-
     def _collect_state(self, name):
         return self._quick_mode_ctrl.collect_state(name)
-
-    def _state_to_dict(self, state) -> dict:
-        return asdict(state)
 
     def _can_use(self, feature: str) -> bool:
         return can_use(feature)
@@ -1415,11 +1370,9 @@ class MainWindow(QMainWindow):
         self._ble_events.log(message)
         self._refresh_diagnostics_view()
 
-    def _diagnostics_text(self) -> str:
-        return self._diagnostics_ctrl.text()
-
     def _refresh_diagnostics_view(self):
-        self._diagnostics_ctrl.refresh_view()
+        if self.diagnostics_output is not None:
+            self.diagnostics_output.request_refresh()
 
     def _copy_diagnostics_report(self):
         self._diagnostics_ctrl.copy_report()
@@ -1762,6 +1715,10 @@ def run():
     # instead of maximised — a maximised window left the content floating in a
     # huge empty area on wide monitors.
     window.show()
+    if "LUMABLE_UPDATE_SESSION" in os.environ:
+        from app.updates.worker import confirm_start
+
+        QTimer.singleShot(0, confirm_start)
     sys.exit(app.exec())
 
 

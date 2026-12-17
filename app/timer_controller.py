@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import math
 import time
 from typing import Any
 
-from PySide6.QtCore import QDate, Qt, QTime, QTimer
+from PySide6.QtCore import QDate, QSignalBlocker, Qt, QTime, QTimer
 from PySide6.QtGui import QColor
 
 from app.storage import save_settings
@@ -13,6 +14,7 @@ from app.timers import (
     SLEEP,
     SUNRISE,
     hm_to_seconds,
+    progress,
     ramp_level,
     scale_rgb,
     sunrise_elapsed,
@@ -42,6 +44,7 @@ class TimerController:
         self._sunrise_minutes = 20
         self._sleep_active = False
         self._sleep_start = 0.0
+        self._sleep_clock = QTime()
         self._sleep_duration = 0
         self._sleep_base: tuple[int, int, int] = (255, 255, 255)
         self._sleep_was_off = False
@@ -65,7 +68,9 @@ class TimerController:
         host.timer_sunrise_button.clicked.connect(self._toggle_sunrise)
         host.timer_sunrise_pill.clicked.connect(lambda: self._edit_minutes(SUNRISE))
         host.timer_sunrise_swatch.clicked.connect(self._pick_sunrise_color)
-        host.timer_sunrise_time.timeChanged.connect(self._persist)
+        for minutes, button in host.timer_sleep_presets.items():
+            button.clicked.connect(lambda _checked=False, m=minutes: self._apply_minutes(SLEEP, str(m)))
+        host.timer_sunrise_time.timeChanged.connect(self._time_changed)
         self.load_state()
 
     def _config(self) -> dict:
@@ -79,7 +84,8 @@ class TimerController:
         self._sleep_minutes = _clamp_minutes(cfg.get("sleep_minutes", 30), 30)
         self._sunrise_minutes = _clamp_minutes(cfg.get("sunrise_minutes", 20), 20)
         parsed = QTime.fromString(str(cfg.get("sunrise_time", "07:00")), "HH:mm")
-        host.timer_sunrise_time.setTime(parsed if parsed.isValid() else QTime(7, 0))
+        with QSignalBlocker(host.timer_sunrise_time):
+            host.timer_sunrise_time.setTime(parsed if parsed.isValid() else QTime(7, 0))
         color = cfg.get("sunrise_color", {}) if isinstance(cfg.get("sunrise_color"), dict) else {}
         host.timer_sunrise_swatch.set_color(QColor(
             int(color.get("r", _DEFAULT_SUNRISE_RGB[0])),
@@ -89,7 +95,12 @@ class TimerController:
         host.timer_sunrise_button.setChecked(bool(cfg.get("sunrise_armed", False)))
         self._refresh_labels()
 
-    def _persist(self, *_args: object) -> None:
+    def _time_changed(self, _time: QTime) -> None:
+        self._sunrise_active = False
+        self._persist()
+        self._refresh_labels()
+
+    def _persist(self) -> None:
         host = self._host
         if not isinstance(host._settings, dict):
             return
@@ -115,12 +126,17 @@ class TimerController:
     def _stop_other_streams(self) -> None:
         self._host.stop_streams(exclude=self)
 
+    @staticmethod
+    def _sunrise_key(target: QTime, now_seconds: int) -> str:
+        # A ramp spanning midnight belongs to the day it finishes.
+        day = QDate.currentDate()
+        if now_seconds - hm_to_seconds(target.hour(), target.minute()) >= (24 * 60 - MAX_MINUTES) * 60:
+            day = day.addDays(1)
+        return f"{day.toString('yyyy-MM-dd')}:{target.toString('HH:mm')}"
+
     def _mark_sunrise_handled_today(self) -> None:
-        """Record today's window as done so a stopped ramp doesn't immediately
-        re-fire and fight whatever took over. Stays armed for tomorrow."""
-        host = self._host
-        t = host.timer_sunrise_time.time()
-        self._sunrise_last_fire = f"{QDate.currentDate().toString('yyyy-MM-dd')}:{t.toString('HH:mm')}"
+        target = self._host.timer_sunrise_time.time()
+        self._sunrise_last_fire = self._sunrise_key(target, self._now_seconds())
 
     def stop_if_running(self) -> None:
         """Yield the strip to another owner (another stream started, power was
@@ -157,12 +173,16 @@ class TimerController:
             host.timer_sleep_button.setChecked(False)
             host._show_error(host._tr("timers.not_connected"))
             return
+        if self._sunrise_active:
+            self._sunrise_active = False
+            self._mark_sunrise_handled_today()
         self._sleep_was_off = not host.power_button.isChecked()
         self._stop_other_streams()
         self._ensure_power_on()
         self._sleep_base = self._current_rgb()
         self._sleep_duration = self._sleep_minutes * 60
         self._sleep_start = time.monotonic()
+        self._sleep_clock = QTime.currentTime()
         self._sleep_active = True
         self._refresh_labels()
         host._log(host._tr("timers.sleep_started", mins=self._sleep_minutes))
@@ -200,8 +220,13 @@ class TimerController:
             return
         level = ramp_level(elapsed, self._sleep_duration, kind=SLEEP)
         host._ble.set_color_stream(*scale_rgb(self._sleep_base, level))
-        remaining = max(1, round((self._sleep_duration - elapsed) / 60))
-        host.timer_sleep_status.setText(host._tr("timers.sleep_active", mins=remaining))
+        self._show_sleep_progress(elapsed)
+
+    def _show_sleep_progress(self, elapsed: float) -> None:
+        host = self._host
+        host.timer_sleep_graph.set_progress(progress(elapsed, self._sleep_duration))
+        mins, secs = divmod(max(0, math.ceil(self._sleep_duration - elapsed)), 60)
+        host.timer_sleep_status.setText(host._tr("timers.sleep_active", remaining=f"{mins:02}:{secs:02}"))
 
     # ── sunrise alarm ─────────────────────────────────────────────────
     def _toggle_sunrise(self) -> None:
@@ -229,13 +254,17 @@ class TimerController:
             return  # sleep owns the strip
         t = host.timer_sunrise_time.time()
         duration_s = self._sunrise_minutes * 60
-        elapsed = sunrise_elapsed(self._now_seconds(), hm_to_seconds(t.hour(), t.minute()), duration_s)
+        now = self._now_seconds()
+        elapsed = sunrise_elapsed(now, hm_to_seconds(t.hour(), t.minute()), duration_s)
         if elapsed is None:
+            if self._sunrise_active:
+                self._sunrise_active = False
+                self._refresh_labels()
             return  # outside today's ramp window
         # Daily wake light: run once per day. If the window was missed (app off /
         # disconnected the whole time), nothing gets stuck — it simply fires the
         # next day.
-        fire_key = f"{QDate.currentDate().toString('yyyy-MM-dd')}:{t.toString('HH:mm')}"
+        fire_key = self._sunrise_key(t, now)
         if not self._sunrise_active and self._sunrise_last_fire == fire_key:
             return
         if not host._is_connected:
@@ -248,6 +277,7 @@ class TimerController:
             host._ble.set_brightness(100)
             self._sunrise_active = True
             host._log(host._tr("timers.sunrise_started"))
+        host.timer_sunrise_graph.set_progress(progress(elapsed, duration_s))
         host._ble.set_color_stream(*scale_rgb(rgb, ramp_level(elapsed, duration_s, kind=SUNRISE)))
         if elapsed >= duration_s:
             host._ble.set_color(*rgb)
@@ -319,6 +349,7 @@ class TimerController:
     def _apply_sunrise_color(self, color: QColor) -> None:
         self._host.timer_sunrise_swatch.set_color(color)
         self._persist()
+        self._refresh_labels()
 
     # ── presentation ──────────────────────────────────────────────────
     def _minutes_label(self, minutes: int) -> str:
@@ -346,18 +377,34 @@ class TimerController:
         host.timer_sleep_pill.setText(self._minutes_label(self._sleep_minutes))
         host.timer_sunrise_pill.setText(self._minutes_label(self._sunrise_minutes))
         host.timer_sleep_button.setText(host._tr("timers.cancel") if self._sleep_active else host._tr("timers.start"))
-        host.timer_sleep_button.set_role("accent_soft" if self._sleep_active else "ghost")
-        if not self._sleep_active:
+        host.timer_sleep_pill.setEnabled(not self._sleep_active)
+        for minutes, button in host.timer_sleep_presets.items():
+            button.setChecked(minutes == self._sleep_minutes)
+            button.setEnabled(not self._sleep_active)
+            button.setAccessibleName(self._minutes_label(minutes))
+        if self._sleep_active:
+            host.timer_sleep_graph.configure(
+                self._sleep_clock.toString("HH:mm"),
+                self._sleep_clock.addSecs(self._sleep_duration).toString("HH:mm"),
+            )
+            self._show_sleep_progress(time.monotonic() - self._sleep_start)
+        else:
+            host.timer_sleep_graph.configure(
+                host._tr("timers.now"), host._tr("timers.later", mins=self._sleep_minutes)
+            )
+            host.timer_sleep_graph.set_progress(None)
             host.timer_sleep_status.setText(host._tr("timers.sleep_idle"))
         armed = host.timer_sunrise_button.isChecked()
-        host.timer_sunrise_button.setText(host._tr("timers.disarm") if armed else host._tr("timers.arm"))
-        host.timer_sunrise_button.set_role("accent_soft" if armed else "ghost")
-        if armed:
-            host.timer_sunrise_status.setText(
-                host._tr("timers.sunrise_next", time=host.timer_sunrise_time.time().toString("HH:mm"))
-            )
-        else:
-            host.timer_sunrise_status.setText(host._tr("timers.sunrise_idle"))
+        host.timer_sunrise_button.setText(host._tr("timers.disarm" if armed else "timers.arm"))
+        host.timer_sunrise_status.setText(host._tr("timers.sunrise_next" if armed else "timers.sunrise_idle"))
+        target = host.timer_sunrise_time.time()
+        host.timer_sunrise_graph.configure(
+            target.addSecs(-60 * self._sunrise_minutes).toString("HH:mm"),
+            target.toString("HH:mm"),
+            host.timer_sunrise_swatch.color(),
+        )
+        if not self._sunrise_active:
+            host.timer_sunrise_graph.set_progress(None)
         self._refresh_row_states(sleep_active=self._sleep_active, sunrise_armed=armed)
 
     def relocalize(self) -> None:

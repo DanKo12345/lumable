@@ -5,12 +5,12 @@
 <h1 align="center">LumaBLE</h1>
 
 <p align="center">
-  <b>Make Bluetooth LED strips follow your screen, music and daily routines on Windows. No hub required.</b>
+  <b>Bluetooth lighting for Windows. In sync with your screen, music and routines.</b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/DanKo12345/lumable/releases">
-    <img alt="Download LumaBLE 0.4.7 beta for Windows" src="https://img.shields.io/badge/Download_for_Windows-0.4.7_beta-2f78d4?style=for-the-badge&logo=windows11&logoColor=white">
+  <a href="https://github.com/DanKo12345/lumable/releases/tag/v0.5.0-beta">
+    <img alt="Download LumaBLE 0.5.0 beta for Windows" src="https://img.shields.io/badge/Download_for_Windows-0.5.0_beta-2f78d4?style=for-the-badge&logo=windows11&logoColor=white">
   </a>
 </p>
 
@@ -29,21 +29,22 @@
   </sub>
 </p>
 
-Bluetooth LED strips such as **ELK-BLEDOM**, **Triones** / Happy Lighting, **Magic Home**,
-**BanlanX SP61x / SP62x**, and **Govee H617A** often come with just a phone app. LumaBLE gives them a
-real Windows application: the strip follows what is on your screen, reacts to whatever the PC is
-playing, and switches scenes by itself when you open a game.
+Set the colour from your PC, let a strip follow the screen or react to music, and save
+the lighting you come back to. LumaBLE connects directly over Bluetooth. No hub required.
 
-No hub, no bridge, no account. The controller you already own, driven from the desktop.
+Works with [supported controllers](#supported-controllers) including Govee H617A, ELK-BLEDOM,
+BanlanX, Triones and Magic Home BLE.
 
-![Screen and music preview in LumaBLE](docs/images/lumable-screen-preview-0.4.4-dark.png)
+[![The redesigned LumaBLE colour controls and sidebar](docs/images/lumable-color-0.5.0.png)](docs/images/lumable-color-0.5.0.png)
 
-*Screen + music preview. The colours shown here are illustrative; no strip or audio device was connected.*
+*The new colour workspace in 0.5.0. Power and brightness stay in the sidebar, whichever page is open.*
+
+[Watch the 0.5.0 redesign](docs/releases/0.5.0-before-after.md) · [Changelog](CHANGELOG.md)
 
 > LumaBLE is currently in beta. Controller protocols vary between manufacturers, so please attach a
 > diagnostics report when requesting support for a new model.
 
-## Highlights
+## Light your way
 
 - **Check my strip**: inspect one controller and save a report without Bluetooth addresses
   or nearby devices. On a connected Govee H617A, you can also check for a visible colour change.
@@ -63,36 +64,48 @@ No hub, no bridge, no account. The controller you already own, driven from the d
 - **Accessible desktop UI** — keyboard navigation, reduced-motion support, light and dark themes.
 - **Four interface languages** — English, Russian, Spanish and Chinese, detected on first launch.
 
-## Inside The App
+## A closer look
 
-### Music reaction
+### Follow the screen
 
-![Music reaction and frequency meters in LumaBLE](docs/images/lumable-music-0.4.4-dark.png)
+![Screen and music preview in LumaBLE](docs/images/lumable-ambient-0.5.0.png)
+
+*The screen sets the colour; music adds a pulse.*
+
+### See your music
+
+![Music reaction and frequency meters in LumaBLE](docs/images/lumable-music-0.5.0.png)
 
 *Demonstration device and frequency levels in a temporary profile; no audio or Bluetooth connection was opened.*
 
-### Automations
+### Set the routine
 
-![Automation rules in LumaBLE](docs/images/lumable-automations-dark.png)
+![Automation rules in LumaBLE](docs/images/lumable-automations-0.5.0.png)
 
-## Download And Start
+### Settings in light mode
 
-1. Open the [Releases page](https://github.com/DanKo12345/lumable/releases).
-2. Download `LumaBLE-Setup-<version>.exe` and run the installer.
+![LumaBLE settings in the light theme](docs/images/lumable-settings-0.5.0-light.png)
+
+## Get started on Windows
+
+1. Open the [0.5.0 beta release](https://github.com/DanKo12345/lumable/releases/tag/v0.5.0-beta).
+2. Run `LumaBLE-Setup-0.5.0.exe`, or extract the complete portable ZIP and open `LumaBLE.exe`.
 3. Power on the LED controller and close any phone app currently connected to it.
 4. Open LumaBLE, click the connection status and scan for the controller.
+
+Coming from 0.4.7 or earlier? Install 0.5.0 manually once. For the portable edition, extract the complete ZIP into a new folder, including `LumaBLE.portable`. From 0.5.0, LumaBLE can download and install subsequent signed releases in the app.
 
 The current Windows beta is not code-signed, so Microsoft Defender SmartScreen may show an
 "Unknown publisher" warning. Release files are built from this repository and published on GitHub.
 
-## Free And Pro
+## Free and Pro
 
 Core controller discovery and light control are free. Pro unlocks screen sync, music sync, the full
 effect library, DIY effects, import/export, unlimited profiles, custom quick modes, MQTT for Home
 Assistant and schedules that run while LumaBLE is closed. Hardware compatibility is never restricted
 to Pro.
 
-## Supported Controllers
+## Supported controllers
 
 - BLEDOM / ELK-BLEDOM compatible controllers.
 - Govee H617A over Bluetooth: whole-strip colour, brightness, 34 built-in scenes and 14 DIY patterns
@@ -134,7 +147,7 @@ Support depends on the protocol advertised by the controller, not only the produ
 is missing, use the
 [Unsupported controller form](https://github.com/DanKo12345/lumable/issues/new?template=unsupported_controller.yml).
 
-## Build From Source
+## Build from source
 
 LumaBLE targets Python 3.11 on Windows.
 See the [architecture map](docs/architecture.md) for the UI, settings, and Bluetooth paths.
@@ -153,7 +166,7 @@ Developer tools:
 .\.venv311\Scripts\python.exe -m ruff check .
 ```
 
-## App Data
+## App data
 
 Application data is stored through `platformdirs`. On Windows this is normally:
 
@@ -163,7 +176,7 @@ Application data is stored through `platformdirs`. On Windows this is normally:
 
 Custom translation JSON files can be placed in `%APPDATA%\LumaBLE\i18n`.
 
-## Reporting Issues
+## Report a problem
 
 Use the matching GitHub form for a
 [bug, feature request or unsupported controller](https://github.com/DanKo12345/lumable/issues/new/choose).
@@ -173,4 +186,4 @@ support.
 
 Author: `dollza`
 
-Current release: `0.4.7 beta`
+Current release: `0.5.0 beta`.

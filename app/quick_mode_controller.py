@@ -124,13 +124,6 @@ class QuickModeController:
             return
         self.activate(str(host._custom_quick_modes[index].get("key", "")))
 
-    def rename_custom(self, index: int) -> None:
-        self.activate_custom(index)
-
-    def finish_rename_custom(self, index: int, name: str) -> None:
-        if name.strip():
-            self._host._log(self._host._tr("mode.rename_in_configs"))
-
     def delete_custom(self, index: int) -> None:
         self.finish_delete_custom(index)
 
@@ -162,27 +155,6 @@ class QuickModeController:
             host._show_error(host._tr("error.select_profile_first"))
             return
         self.pin_profile(profile)
-
-    def finish_save_custom(self, name: str) -> None:
-        profile = self._find_profile_by_name(name.strip())
-        if profile is not None:
-            self.pin_profile(profile)
-            return
-        host = self._host
-        clean_name = name.strip()
-        if not clean_name:
-            host._show_error(host._tr("error.enter_profile_name"))
-            return
-        payload = host._state_to_dict(self.collect_state(clean_name))
-        payload["key"] = self.next_custom_key()
-        color = payload.get("color", {})
-        payload["accent"] = f"#{int(color.get('r', 0)):02x}{int(color.get('g', 0)):02x}{int(color.get('b', 0)):02x}"
-        host._custom_quick_modes.append(payload)
-        host._settings["custom_quick_modes"] = host._custom_quick_modes
-        host._settings["quick_mode"] = payload["key"]
-        host._persist_settings()
-        self.set_active(payload["key"])
-        host._log(host._tr("mode.saved_log", name=clean_name))
 
     def pin_profile(self, profile: dict) -> None:
         host = self._host

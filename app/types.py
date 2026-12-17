@@ -4,7 +4,7 @@ from typing import Any, Protocol
 
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QLabel, QListWidget, QScrollArea
+from PySide6.QtWidgets import QAbstractButton, QLabel, QListWidget, QScrollArea
 
 from app.ble import BleController
 from app.ui_feedback import UiFeedback
@@ -61,7 +61,7 @@ class ThemeHost(Protocol):
     language_combo: StaticPopupComboBox
     device_combo: StaticPopupComboBox
     effect_combo: StaticPopupComboBox
-    theme_button: LiquidButton
+    theme_choices: dict[str, QAbstractButton]
     preview: AccentPreview
     effect_preview: EffectPreviewStrip
     profile_list: QListWidget

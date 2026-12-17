@@ -10,10 +10,12 @@ avanzadas.
 
 Autor: `dollza`
 
-Versión: `0.4.7 beta`
+Versión: `0.5.0 beta`.
 
 Descarga la última build para Windows desde la página de
-[Releases](https://github.com/DanKo12345/lumable/releases).
+[Releases](https://github.com/DanKo12345/lumable/releases/tag/v0.5.0-beta).
+
+Si usas la versión 0.4.7 o anterior, instala la 0.5.0 manualmente una vez. Para la edición portátil, extrae el ZIP completo en una carpeta nueva, incluido `LumaBLE.portable`. A partir de la 0.5.0, las siguientes versiones firmadas se podrán descargar e instalar desde la aplicación.
 
 Si encuentras un error o tu controlador no funciona, abre un
 [Issue](https://github.com/DanKo12345/lumable/issues).
@@ -24,9 +26,11 @@ Otros idiomas:
 - [Русский](README.ru.md)
 - [中文](README.zh.md)
 
-![Vista previa de pantalla y música en LumaBLE](docs/images/lumable-screen-preview-0.4.4-dark.png)
+![Nuevos controles de color y acceso a la tira en la barra lateral](docs/images/lumable-color-0.5.0.png)
 
-*Colores ilustrativos de la vista previa; no se conectó ninguna tira ni dispositivo de audio.*
+*Interfaz de la versión 0.5.0 beta. Colores y conexión de demostración.*
+
+[Comparar 0.4.7 y 0.5.0](docs/releases/0.5.0-before-after.md)
 
 ## Funciones principales
 
@@ -76,7 +80,7 @@ muy bienvenido.
 
 - **BanlanX SP630E y otros modelos Zengge LEDnetWF**: LumaBLE los reconoce sin enviar comandos.
 
-## Instalación en Windows
+## Primeros pasos en Windows
 
 ```powershell
 py -3.11 -m venv .venv

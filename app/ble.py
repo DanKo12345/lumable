@@ -7,6 +7,7 @@ from collections.abc import Callable
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cached_property
 from itertools import count
 from typing import Any
 
@@ -29,6 +30,7 @@ from app.ble_drivers.base import DeviceState, EffectSequence, LedBleDriver, clam
 from app.ble_drivers.govee_h617a import GoveeH617ADriver
 from app.ble_drivers.zengge_mini_rgb import ZenggeMiniRGBDriver
 from app.ble_frame_writer import LatestFrameWriter
+from app.ble_mirror_join import MirrorJoins
 from app.ble_reliability import WritePacer, classify_disconnect, reconnect_delay
 from app.ble_routing import plan_targets, swap_primary
 from app.color_fade import color_distance, fade_frames
@@ -107,6 +109,7 @@ class DeviceConnection:
     pacer: WritePacer = field(default_factory=WritePacer)
     frames: LatestFrameWriter = field(default_factory=LatestFrameWriter)
     stream_route: tuple[BleakGATTCharacteristic, bool] | None = None
+    state_listening: bool = False
 
 
 # Outcome codes for a tracked operation.
@@ -181,6 +184,7 @@ class BleController(QObject):
     # Internal hop that makes delivery queued regardless of the emitting thread.
     _operation_ready = Signal(object)
     mirrors_changed = Signal(list)
+    mirror_lost = Signal(str)
     # An extra strip took over as the main one: (address, advertised name).
     primary_changed = Signal(str, str)
     # An unrecognised controller looks like it might be a known driver:
@@ -252,6 +256,7 @@ class BleController(QObject):
         self._command_generation = 0
         self._poll_generation = -1
         self._state_refresh_pending = False
+        self._state_listening = False
         # Reliability: keep discrete commands from arriving back-to-back, and
         # remember how long the last session lasted so a flapping link backs off
         # faster than one that dropped after a healthy run.
@@ -499,9 +504,13 @@ class BleController(QObject):
         self._request_cancel_reconnect()
         self._submit(self._disconnect())
 
+    @cached_property
+    def _mirror_joins(self) -> MirrorJoins:
+        return MirrorJoins()
+
     def add_mirror_device(self, address: str) -> None:
         """Connect an extra controller driven in mirror with the primary."""
-        self._submit(self._add_mirror(address))
+        self._queue_mirror(address, quiet=False)
 
     def restore_mirror_device(self, address: str) -> None:
         """Reconnect a remembered extra strip after the primary came up.
@@ -510,9 +519,13 @@ class BleController(QObject):
         simply switched off must not raise an error dialog on every launch or
         every reconnect — it just stays listed as unavailable.
         """
-        self._submit(self._restore_mirror(address))
+        self._queue_mirror(address, quiet=True)
 
     def remove_mirror_device(self, address: str) -> None:
+        # Revoke a pending join even if it is already waiting ahead of the
+        # removal for a command to finish. A published link is removed in order.
+        if not self._shutdown_started and self._loop.is_running():
+            self._loop.call_soon_threadsafe(self._mirror_joins.cancel, address)
         self._submit(self._remove_mirror(address))
 
     def promote_mirror_to_primary(self, address: str, *, keep_old_as_extra: bool = True) -> None:
@@ -544,8 +557,10 @@ class BleController(QObject):
     def set_power_for_addresses(self, enabled: bool, addresses: list[str] | None) -> None:
         self._submit(self._set_power_for_addresses(enabled, addresses))
 
-    def set_brightness_for_addresses(self, value: int, addresses: list[str] | None) -> None:
-        self._submit(self._set_brightness_for_addresses(value, addresses))
+    def set_brightness_for_addresses(
+        self, value: int, addresses: list[str] | None, *, fallback_rgb: tuple[int, int, int] | None = None
+    ) -> None:
+        self._submit(self._set_brightness_for_addresses(value, addresses, fallback_rgb=fallback_rgb))
 
     def set_effect_for_addresses(self, code: int, speed: int | None, addresses: list[str] | None) -> None:
         self._submit(self._set_effect_for_addresses(code, speed, addresses))
@@ -815,6 +830,11 @@ class BleController(QObject):
             or self._effect_animation(self._driver, int(code)) is not None
             or self._driver.effect_payload(int(code)) is not None
         )
+
+    def supports_effect_brightness(self) -> bool:
+        # Repainting RGB to dim a strip would cancel its built-in effect.
+        drivers = [self._driver, *(conn.driver for conn in self._mirror_connections)]
+        return all(not driver.brightness_via_rgb for driver in drivers if driver is not None)
 
     def supports_effect_speed(self) -> bool:
         if self._driver is None:
@@ -1469,10 +1489,14 @@ class BleController(QObject):
             self._desired_power_on = enabled
         return None if wrote_primary or wrote_mirror else NO_TARGET
 
-    async def _set_brightness_for_addresses(self, value: int, addresses: list[str] | None):
+    async def _set_brightness_for_addresses(
+        self, value: int, addresses: list[str] | None, *, fallback_rgb: tuple[int, int, int] | None = None
+    ):
         value = clamp(value, 0, 100)
         plan = self._plan_addresses(addresses)
-        red, green, blue = self._last_red, self._last_green, self._last_blue
+        # Software dimming needs the targeted scene's RGB, which can differ
+        # from the primary strip's cached colour.
+        red, green, blue = fallback_rgb or (self._last_red, self._last_green, self._last_blue)
         wrote_primary = False
         wrote_mirror = False
         if self._primary_writable(plan):
@@ -1675,7 +1699,7 @@ class BleController(QObject):
         if sequence is not None:
             await self._write_effect_sequence(sequence, code)
             self._current_effect_code = int(code)
-            for conn in tuple(self._mirror_connections):
+            for conn in self._command_mirrors():
                 mirror_sequence = self._effect_sequence(conn.driver, code)
                 if mirror_sequence is not None:
                     try:
@@ -1875,44 +1899,37 @@ class BleController(QObject):
         )
 
     # --- Mirror (multi-device) -------------------------------------------
-    async def _restore_mirror(self, address: str) -> None:
+    def _queue_mirror(self, address: str, *, quiet: bool) -> None:
+        if self._shutdown_started or not self._loop.is_running():
+            return
+        work = self._add_mirror(address, self._client, quiet=quiet)
         try:
-            await self._add_mirror(address, quiet=True)
-        except Exception:
-            # Best effort by design — see restore_mirror_device().
-            self.status_changed.emit(
-                localization_manager.status_ble_event("mirror_unavailable", address=address)
-            )
-            # Nothing joined the set, but the UI still has to re-render so the
-            # strip shows up as saved-but-unavailable.
-            self.mirrors_changed.emit(self.mirror_addresses())
+            future = asyncio.run_coroutine_threadsafe(work, self._loop)
+        except RuntimeError:
+            work.close()
+            return
+        future.add_done_callback(self._handle_future)
 
-    async def _add_mirror(self, address: str, *, quiet: bool = False) -> None:
-        if self._client is None:
-            # A restore that lost its primary while queued must stay silent:
-            # error_occurred puts a modal dialog on screen.
+    async def _add_mirror(self, address: str, primary, *, quiet: bool = False) -> None:
+        if primary is None:
             if not quiet:
                 self.error_occurred.emit(localization_manager.t("error.mirror_no_primary"))
             return
-        primary_address = self._device.address if self._device is not None else ""
-        if address == primary_address or any(conn.address == address for conn in self._mirror_connections):
-            return
-        hint = self._scan_driver_hints.get(address)
-        conn = await self._establish_connection(address, hint)
-        # The primary can drop (or be swapped) while this await was pending.
-        # Attaching an extra to a setup that no longer exists would leave a
-        # stray live link nothing drives, so hand it back instead.
-        current_primary = self._device.address if self._device is not None else ""
-        if self._client is None or current_primary != primary_address:
-            try:
-                await conn.client.disconnect()
-            except Exception:
-                pass
-            return
-        self._mirror_connections.append(conn)
+        try:
+            await self._mirror_joins.join(self, address, primary)
+        except Exception:
+            if not quiet:
+                raise
+            if primary is self._client and not self._shutdown_started:
+                self.status_changed.emit(localization_manager.status_ble_event("mirror_unavailable", address=address))
+
+    async def _mirror_joined(self, conn: DeviceConnection) -> None:
+        address = conn.address
         self._note_link_activity(conn.client)
         self._ensure_keepalive()
         await self._repaint_zones_for_group()
+        if not any(item is conn for item in self._mirror_connections):
+            return
         self.status_changed.emit(
             localization_manager.status_ble_event(
                 "mirror_added",
@@ -1941,7 +1958,11 @@ class BleController(QObject):
             pass
 
     async def _remove_mirror(self, address: str) -> None:
-        conn = next((c for c in self._mirror_connections if c.address == address), None)
+        # A join submitted in the same event-loop turn may only have
+        # registered after the early cancellation in remove_mirror_device.
+        self._mirror_joins.cancel(address)
+        key = normalize_address(address)
+        conn = next((c for c in self._mirror_connections if normalize_address(c.address) == key), None)
         if conn is None:
             return
         self._mirror_connections.remove(conn)
@@ -1968,6 +1989,7 @@ class BleController(QObject):
             write_characteristics=list(self._write_characteristics),
             preferred_payload_indices=dict(self._preferred_payload_indices),
             pacer=self._pacer,
+            state_listening=getattr(self, "_state_listening", False),
         )
         swapped = swap_primary(current, list(self._mirror_connections), address)
         if swapped is None:
@@ -1991,8 +2013,11 @@ class BleController(QObject):
             mirrors = [conn for conn in mirrors if conn is not current]
             dropped = current
 
+        self._mirror_joins.cancel_all()
         self._mirror_connections = list(mirrors)
         self._client = promoted.client
+        self._state_listening = promoted.state_listening
+        self._poll_generation = -1
         self._device = promoted.device
         self._driver = promoted.driver
         if getattr(current.driver, "id", None) != getattr(promoted.driver, "id", None):
@@ -2012,6 +2037,8 @@ class BleController(QObject):
             except Exception:
                 pass
 
+        if self._client is not promoted.client:
+            return
         name = (promoted.device.name or "").strip() if promoted.device is not None else ""
         self.mirrors_changed.emit(self.mirror_addresses())
         self.primary_changed.emit(promoted.address, name)
@@ -2027,6 +2054,10 @@ class BleController(QObject):
                 old_name=old_name or current.address,
             )
         )
+        if await self._listen_for_state(promoted.client):
+            state = await self._query_device_state()
+            if state is not None and self._client is promoted.client:
+                self._adopt_device_state(state)
 
     async def _disconnect_all_mirrors(self) -> None:
         mirrors = getattr(self, "_mirror_connections", None) or []
@@ -2068,15 +2099,19 @@ class BleController(QObject):
         except BLE_OPERATION_ERRORS + DRIVER_CAPABILITY_ERRORS:
             pass
 
+    def _command_mirrors(self) -> tuple[DeviceConnection, ...]:
+        # A primary reconnect restores only that link. In particular, do not
+        # overwrite power or colour applied to an extra by an addressed scene.
+        if getattr(self, "_restoring_primary", False):
+            return ()
+        return tuple(getattr(self, "_mirror_connections", ()))
+
     async def _fan_out(self, build, *, stream: bool = False) -> None:
         """Run ``build(driver)`` for each mirror and write the result. No-op (and
         zero cost) when there are no mirrors, so the single-device path is
         unaffected. ``build`` returns a payload, a list of variants, or None.
         """
-        mirrors = getattr(self, "_mirror_connections", None)
-        if not mirrors:
-            return
-        for conn in list(mirrors):
+        for conn in self._command_mirrors():
             try:
                 result = build(conn.driver)
             except DRIVER_CAPABILITY_ERRORS:
@@ -2160,6 +2195,7 @@ class BleController(QObject):
             raise ConnectionLostError("BLE connection was lost during setup.")
 
         self._client = connection.client
+        self._state_listening = False
         self._device = connection.device
         self._driver = connection.driver
         self._write_characteristic = connection.write_characteristic
@@ -2215,7 +2251,9 @@ class BleController(QObject):
         client = self._client
         if client is not None:
             self._clear_connection_state()
-        await self._disconnect_all_mirrors()
+        self._mirror_joins.cancel_all()
+        if cancel_reconnect:
+            await self._disconnect_all_mirrors()
         if client is not None:
             try:
                 await client.disconnect()
@@ -2242,9 +2280,12 @@ class BleController(QObject):
     async def _listen_for_state(self, client) -> bool:
         """Subscribe to the characteristic the primary strip answers on."""
         driver = self._driver
-        if driver is None or not driver.state_notify_uuids:
+        uuids = getattr(driver, "state_notify_uuids", ())
+        if client is not self._client or not uuids:
             return False
-        wanted = {uuid.lower() for uuid in driver.state_notify_uuids}
+        if getattr(self, "_state_listening", False):
+            return True
+        wanted = {uuid.lower() for uuid in uuids}
         for service in getattr(client, "services", None) or ():
             for characteristic in service.characteristics:
                 if str(characteristic.uuid).lower() not in wanted:
@@ -2261,6 +2302,9 @@ class BleController(QObject):
                 except BLE_OPERATION_ERRORS as exc:
                     self._record_ble_history("state_listen_failed", error=self._exception_message(exc))
                     return False
+                if client is not self._client:
+                    return False
+                self._state_listening = True
                 return True
         return False
 
@@ -2412,6 +2456,7 @@ class BleController(QObject):
         if reading is not None:
             reading.done.set()
         self._poll_generation = -1
+        self._state_listening = False
         self._client = None
         self._device = None
         self._driver = None
@@ -2445,7 +2490,7 @@ class BleController(QObject):
                 return
             self._start_reconnect_after_connection_loss()
             return
-        # A mirror dropped: forget it (no auto-reconnect for mirrors in v1).
+        # A stale callback from a previously removed link is ignored.
         for conn in list(getattr(self, "_mirror_connections", None) or []):
             if conn.client is client:
                 self._mirror_connections.remove(conn)
@@ -2453,6 +2498,7 @@ class BleController(QObject):
                     conn.frames.retire()
                 self.status_changed.emit(localization_manager.status_ble_event("mirror_lost", address=conn.address))
                 self.mirrors_changed.emit(self.mirror_addresses())
+                self.mirror_lost.emit(conn.address)
                 return
 
     def _start_reconnect_after_connection_loss(self) -> None:
@@ -2463,6 +2509,7 @@ class BleController(QObject):
         name = (device.name or "").strip() if device is not None else ""
         if self._client is not None:
             self._close_session(manual=False)
+            self._mirror_joins.cancel_all()
             self._clear_connection_state()
             self.connected_changed.emit(False, "")
             self._set_last_ble_error("BLE connection was lost. Reconnecting to the last controller...")
@@ -2526,7 +2573,11 @@ class BleController(QObject):
         await self._connect(address, from_reconnect=True)
         client = self._client
         self._require_open_primary(client)
-        await self._restore_state_after_reconnect()
+        self._restoring_primary = True
+        try:
+            await self._restore_state_after_reconnect()
+        finally:
+            self._restoring_primary = False
         # A second drop cannot spawn a new retry loop while this one is alive.
         # Let this attempt fail so the existing loop schedules the next one.
         self._require_open_primary(client)

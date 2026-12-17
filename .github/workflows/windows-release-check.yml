@@ -33,11 +33,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./build_installer.ps1 -SkipBuild
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          [System.IO.Compression.ZipFile]::CreateFromDirectory(
-            (Resolve-Path 'dist/LumaBLE').Path,
-            (Join-Path (Resolve-Path 'dist/installer').Path 'LumaBLE-0.4.7-beta-windows.zip')
-          )
+          ./.venv/Scripts/python.exe -m tools.make_portable
+          if ($LASTEXITCODE -ne 0) { throw 'Portable package verification failed' }
+          Get-FileHash dist/installer/* -Algorithm SHA256 | Format-List
       - name: Check packages and installed app
         shell: pwsh
         env:
@@ -45,14 +43,17 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '0.4.7'
+          $version = '0.5.0'
           $testRoot = Join-Path $env:RUNNER_TEMP 'lumable-release-check'
           $installDir = Join-Path $testRoot 'installed'
           $env:LUMABLE_DATA_DIR = Join-Path $testRoot 'app-data'
           New-Item -ItemType Directory -Force -Path $testRoot, $env:LUMABLE_DATA_DIR | Out-Null
-          $oldInstaller = Join-Path $testRoot 'LumaBLE-Setup-0.4.6.exe'
-          Invoke-WebRequest 'https://github.com/DanKo12345/lumable/releases/download/v0.4.6-beta/LumaBLE-Setup-0.4.6.exe' -OutFile $oldInstaller
-          $newInstaller = (Resolve-Path 'dist/installer/LumaBLE-Setup-0.4.7.exe').Path
+          $oldInstaller = Join-Path $testRoot 'LumaBLE-Setup-0.4.7.exe'
+          Invoke-WebRequest 'https://github.com/DanKo12345/lumable/releases/download/v0.4.7-beta/LumaBLE-Setup-0.4.7.exe' -OutFile $oldInstaller
+          if ((Get-FileHash $oldInstaller -Algorithm SHA256).Hash -ne '353a524e098bd6749dc28acb6cdf64f1c2be87415af9599cb43dce9f409e0933') {
+            throw 'Unexpected previous installer'
+          }
+          $newInstaller = (Resolve-Path 'dist/installer/LumaBLE-Setup-0.5.0.exe').Path
           $portable = (Resolve-Path 'dist/LumaBLE/LumaBLE.exe').Path
           $installerVersion = (Get-Item $newInstaller).VersionInfo
           if ($installerVersion.FileVersion.Trim() -notin @($version, "$version.0") -or $installerVersion.ProductVersion.Trim() -ne $version) {
@@ -73,12 +74,26 @@ jobs:
 
           Invoke-Setup $oldInstaller (Join-Path $testRoot 'old-install.log') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$installDir", "/LOG=$testRoot/old-install.log")
           $oldRuntime = Join-Path $installDir '_internal'
-          if (-not (Test-Path (Join-Path $installDir 'LumaBLE.exe'))) { throw '0.4.6 install missing EXE' }
+          if (-not (Test-Path (Join-Path $installDir 'LumaBLE.exe'))) { throw '0.4.7 install missing EXE' }
           New-Item -ItemType File -Path (Join-Path $oldRuntime 'obsolete-runtime.txt') | Out-Null
           $savedData = Join-Path $env:LUMABLE_DATA_DIR 'preserve.txt'
           Set-Content -LiteralPath $savedData -Value 'keep'
 
-          Invoke-Setup $newInstaller (Join-Path $testRoot 'upgrade.log') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$installDir", "/LOG=$testRoot/upgrade.log")
+          # Exercise the app's actual setup invocation without a /DIR override.
+          @'
+          import sys
+          from pathlib import Path
+          from app.updates.manifest import distribution
+          from app.updates.windows import locked_file, run_setup
+          target, package = map(Path, sys.argv[1:])
+          assert distribution(target) == "setup"
+          assert distribution(Path("dist/LumaBLE")) == "portable"
+          with locked_file(package):
+              run_setup(package)
+          assert distribution(target) == "setup"
+          '@ | ./.venv/Scripts/python.exe - $installDir $newInstaller
+          if ($LASTEXITCODE -ne 0) { throw 'In-app setup check failed' }
+          if (Test-Path (Join-Path $installDir 'LumaBLE.portable')) { throw 'Incorrect installed marker' }
           $installedExe = Join-Path $installDir 'LumaBLE.exe'
           if ((Get-Item $installedExe).VersionInfo.FileVersion -ne $version) { throw 'Upgrade version mismatch' }
           if (Test-Path (Join-Path $oldRuntime 'obsolete-runtime.txt')) { throw 'Obsolete runtime survived upgrade' }
@@ -103,8 +118,8 @@ jobs:
           if ($unwanted) { throw "Unwanted package files: $($unwanted.FullName -join ', ')" }
       - uses: actions/upload-artifact@v4
         with:
-          name: lumable-0.4.7-windows
+          name: lumable-0.5.0-windows
           path: |
-            dist/installer/LumaBLE-Setup-0.4.7.exe
-            dist/installer/LumaBLE-0.4.7-beta-windows.zip
+            dist/installer/LumaBLE-Setup-0.5.0.exe
+            dist/installer/LumaBLE-0.5.0-beta-windows.zip
           if-no-files-found: error

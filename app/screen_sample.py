@@ -24,7 +24,6 @@ muddy mean.
 
 from __future__ import annotations
 
-import colorsys
 from dataclasses import dataclass
 
 RGB = tuple[int, int, int]
@@ -66,31 +65,6 @@ class ActiveRect:
         return max(0, self.bottom - self.top)
 
 
-def _row_is_dark(buffer: PixelBuffer, y: int, width: int, channels: int, step: int) -> bool:
-    base = y * width * channels
-    total = 0
-    count = 0
-    x = 0
-    while x < width:
-        i = base + x * channels
-        total += max(buffer[i], buffer[i + 1], buffer[i + 2])
-        count += 1
-        x += step
-    return count > 0 and (total // count) <= _BAR_LUMA_MAX
-
-
-def _col_is_dark(buffer: PixelBuffer, x: int, width: int, height: int, channels: int, step: int) -> bool:
-    total = 0
-    count = 0
-    y = 0
-    while y < height:
-        i = (y * width + x) * channels
-        total += max(buffer[i], buffer[i + 1], buffer[i + 2])
-        count += 1
-        y += step
-    return count > 0 and (total // count) <= _BAR_LUMA_MAX
-
-
 def sample_step_for(width: int, height: int, target_samples: int = 2500) -> int:
     """A 2-D grid step that yields roughly ``target_samples`` samples.
 
@@ -103,27 +77,27 @@ def sample_step_for(width: int, height: int, target_samples: int = 2500) -> int:
     return max(1, round((pixels / max(1, target_samples)) ** 0.5))
 
 
-def _scan_bar(is_dark, limit: int) -> int:
-    """Depth of the dark bar at one edge, in rows/columns.
+def _first_bright(lines) -> int:
+    import numpy as np
 
-    Coarse-to-fine so a fully dark frame is bounded work: a naive per-line walk
-    up to ``limit`` costs ~limit dark-line tests (≈40 ms on a black Full HD
-    frame, all holding the GIL). Here a coarse stride finds the transition, then
-    a short refine pins it — a few dozen tests per side regardless of content.
-    """
-    if limit <= 0 or not is_dark(0):
+    # Equivalent to integer mean <= _BAR_LUMA_MAX for a dark line.
+    b, g, r = np.moveaxis(lines, -1, 0)
+    totals = np.maximum(np.maximum(b, g), r).sum(axis=1)
+    bright = totals >= (_BAR_LUMA_MAX + 1) * lines.shape[1]
+    return int(bright.argmax()) if bright.any() else len(lines)
+
+
+def _scan_bar(lines, limit: int) -> int:
+    """Probe a sparse grid, then refine only the last dark interval."""
+    if limit <= 0 or _first_bright(lines[:1]) == 0:
         return 0
-    coarse = max(1, limit // 24)
-    k = 0
-    last_dark = 0
-    while k < limit and is_dark(k):
-        last_dark = k
-        k += coarse
-    edge = last_dark + 1
-    end = min(k, limit)
-    while edge < end and is_dark(edge):
-        edge += 1
-    return edge
+    stride = max(1, limit // 24)
+    coarse = lines[:limit:stride]
+    index = _first_bright(coarse)
+    if stride == 1:
+        return index
+    start = (index - 1) * stride + 1
+    return start + _first_bright(lines[start:min(index * stride, limit)])
 
 
 def detect_active_rect(buffer: PixelBuffer, width: int, height: int, *, channels: int = 4) -> ActiveRect:
@@ -141,24 +115,42 @@ def detect_active_rect(buffer: PixelBuffer, width: int, height: int, *, channels
     max_v = int(height * _BAR_MAX_FRACTION)
     max_h = int(width * _BAR_MAX_FRACTION)
 
-    top = _scan_bar(lambda y: _row_is_dark(buffer, y, width, channels, col_step), max_v)
-    bottom = height - _scan_bar(
-        lambda y: _row_is_dark(buffer, height - 1 - y, width, channels, col_step), max_v
-    )
-    left = _scan_bar(lambda x: _col_is_dark(buffer, x, width, height, channels, row_step), max_h)
-    right = width - _scan_bar(
-        lambda x: _col_is_dark(buffer, width - 1 - x, width, height, channels, row_step), max_h
-    )
+    import numpy as np
+
+    pixels = np.frombuffer(buffer, dtype=np.uint8, count=width * height * channels).reshape(height, width, channels)
+    rows = pixels[:, ::col_step, :3]
+    cols = pixels[::row_step, :, :3].swapaxes(0, 1)
+    top = _scan_bar(rows, max_v)
+    bottom = height - _scan_bar(rows[::-1], max_v)
+    left = _scan_bar(cols, max_h)
+    right = width - _scan_bar(cols[::-1], max_h)
 
     if right - left < width // 8 or bottom - top < height // 8:
         return ActiveRect(0, 0, width, height)  # trimmed too aggressively — trust nothing
     return ActiveRect(left, top, right, bottom)
 
 
-def _edge_proximity(position: int, start: int, end: int) -> float:
-    """Proximity to the nearer end of one axis, shared by a whole row or column."""
-    distance = min(position - start, end - 1 - position)
-    return 1.0 - max(0, distance) / max(1.0, (end - start) / 2.0)
+def _edge_proximity(positions, start: int, end: int):
+    import numpy as np
+
+    distance = np.minimum(positions - start, end - 1 - positions)
+    return 1.0 - np.maximum(0, distance) / max(1.0, (end - start) / 2.0)
+
+
+def _hue_bins(r, g, b, grey):
+    """Match colorsys.rgb_to_hsv, including rounding at hue boundaries."""
+    import numpy as np
+
+    r, g, b = r / 255.0, g / 255.0, b / 255.0
+    high = np.maximum(np.maximum(r, g), b)
+    low = np.minimum(np.minimum(r, g), b)
+    spread = np.where(high == low, 1.0, high - low)
+    rc, gc, bc = (high - r) / spread, (high - g) / spread, (high - b) / spread
+    hue = np.where(r == high, bc - gc, np.where(g == high, 2.0 + rc - bc, 4.0 + gc - rc))
+    buckets = ((hue / 6.0 % 1.0) * _HUE_BINS).astype(np.intp)
+    np.minimum(buckets, _HUE_BINS - 1, out=buckets)
+    buckets[grey] = _HUE_BINS
+    return buckets.ravel()
 
 
 def extract_color(
@@ -190,64 +182,43 @@ def extract_color(
     edge_rect = edge_rect or rect
     step = max(1, config.sample_step)
 
-    # Per-hue-bin accumulators (bin _HUE_BINS is the near-grey catch-all).
-    bins_r = [0.0] * (_HUE_BINS + 1)
-    bins_g = [0.0] * (_HUE_BINS + 1)
-    bins_b = [0.0] * (_HUE_BINS + 1)
-    bins_w = [0.0] * (_HUE_BINS + 1)
-    plain_r = plain_g = plain_b = 0
-    plain_count = 0
-
-    columns = [
-        (x * channels, _edge_proximity(x, edge_rect.left, edge_rect.right))
-        for x in range(rect.left, rect.right, step)
-    ]
-    for y in range(rect.top, rect.bottom, step):
-        row = y * width * channels
-        vertical = _edge_proximity(y, edge_rect.top, edge_rect.bottom)
-        for offset, horizontal in columns:
-            i = row + offset
-            b = buffer[i]
-            g = buffer[i + 1]
-            r = buffer[i + 2]
-            plain_r += r
-            plain_g += g
-            plain_b += b
-            plain_count += 1
-
-            chroma = max(r, g, b) - min(r, g, b)
-            edge = 1.0 + config.edge_weight * max(horizontal, vertical)
-            weight = (chroma + config.chroma_floor) * edge
-
-            if chroma <= config.chroma_floor:
-                bucket = _HUE_BINS
-            else:
-                hue, _s, _v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
-                bucket = min(_HUE_BINS - 1, int(hue * _HUE_BINS))
-            bins_r[bucket] += r * weight
-            bins_g[bucket] += g * weight
-            bins_b[bucket] += b * weight
-            bins_w[bucket] += weight
-
-    if plain_count == 0:
+    if not rect.width or not rect.height:
         return (0, 0, 0)
 
+    import numpy as np
+
+    # Slice the capture buffer before doing any arithmetic. Even on a 4K
+    # monitor, the live path processes only the requested grid of samples.
+    pixels = np.frombuffer(buffer, dtype=np.uint8, count=width * height * channels).reshape(height, width, channels)
+    grid = pixels[rect.top:rect.bottom:step, rect.left:rect.right:step, :3]
+    horizontal = _edge_proximity(np.arange(rect.left, rect.right, step), edge_rect.left, edge_rect.right)
+    vertical = _edge_proximity(np.arange(rect.top, rect.bottom, step), edge_rect.top, edge_rect.bottom)
+
+    # Bound temporary storage even for callers requesting every pixel.
+    batch_rows = max(1, 16384 // grid.shape[1])
+    totals = np.zeros((4, _HUE_BINS + 1))
+    for start in range(0, len(grid), batch_rows):
+        batch = slice(start, start + batch_rows)
+        b, g, r = np.moveaxis(grid[batch], -1, 0)
+        chroma = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+        edge = 1.0 + config.edge_weight * np.maximum(horizontal, vertical[batch, None])
+        weights = (chroma.astype(np.float64) + config.chroma_floor) * edge
+        bins = _hue_bins(r, g, b, chroma <= config.chroma_floor)
+        for total, values in zip(totals, (weights, r * weights, g * weights, b * weights), strict=True):
+            total += np.bincount(bins, weights=values.ravel(), minlength=_HUE_BINS + 1)
+
+    bins_w, bins_r, bins_g, bins_b = totals.tolist()
     if config.dominant:
-        # Heaviest *chromatic* bucket wins; the grey catch-all only wins if the
-        # frame really has no colour to speak of.
-        best = max(range(_HUE_BINS), key=lambda k: bins_w[k])
-        if bins_w[best] > 0 and bins_w[best] >= bins_w[_HUE_BINS] * 0.5:
-            w = bins_w[best]
+        best = max(range(_HUE_BINS), key=bins_w.__getitem__)
+        w = bins_w[best]
+        if w > 0 and w >= bins_w[_HUE_BINS] * 0.5:
             return (round(bins_r[best] / w), round(bins_g[best] / w), round(bins_b[best] / w))
 
     total_w = sum(bins_w)
     if total_w > 0:
-        return (
-            round(sum(bins_r) / total_w),
-            round(sum(bins_g) / total_w),
-            round(sum(bins_b) / total_w),
-        )
-    return (plain_r // plain_count, plain_g // plain_count, plain_b // plain_count)
+        return (round(sum(bins_r) / total_w), round(sum(bins_g) / total_w), round(sum(bins_b) / total_w))
+    b, g, r = grid.mean(axis=(0, 1))
+    return (int(r), int(g), int(b))
 
 
 def extract_zones(buffer: PixelBuffer, width: int, height: int, config: SampleConfig) -> tuple[RGB, RGB]:

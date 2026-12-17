@@ -1,23 +1,67 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app.panels.list_rows import Hairline
 from app.panels.types import PanelHost
-from app.widgets import ColorSwatch, GlassCard
+from app.widgets import ColorSwatch
+from app.widgets.color_studio import ColorWheel, DeskPreview
 
 
-def build_color_section(host: PanelHost) -> GlassCard:
-    host.color_card = host._card(host._tr("color.title"), host._tr("color.subtitle"), icon="color")
-    host.color_card.setMinimumHeight(host._sz(360))
-    host.color_card.subtitle_label.setMinimumHeight(0)
-    host.color_card.subtitle_label.setContentsMargins(0, 0, 0, 0)
-    host.color_card.content_layout.setContentsMargins(0, host._sz(8), 0, 0)
-    host.color_card.content_layout.setSpacing(host._sz(12))
-    # The live-light preview now lives in the persistent top region.
+def build_color_section(host: PanelHost) -> QWidget:
+    host.color_card = QWidget()
+    host.color_card.setObjectName("colorStudio")
+    layout = QVBoxLayout(host.color_card)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(host._sz(20))
+    host.desk_preview = DeskPreview()
+    layout.addWidget(host.desk_preview)
 
-    # Create the colour sliders + value chips (added below the recent row).
+    controls = QHBoxLayout()
+    controls.setContentsMargins(host._sz(10), 0, host._sz(10), 0)
+    controls.setSpacing(host._sz(30))
+    controls.addLayout(_palette(host), 4)
+    controls.addLayout(_controls(host), 5)
+    layout.addLayout(controls)
+    return host.color_card
+
+
+def _palette(host: PanelHost) -> QVBoxLayout:
+    layout = QVBoxLayout()
+    layout.setSpacing(host._sz(5))
+    header = QHBoxLayout()
+    host.color_history_label = QLabel(host._tr("color.recent"))
+    host.color_history_label.setObjectName("sceneFormHeading")
+    header.addWidget(host.color_history_label)
+    host.wheel_title = QLabel(host._tr("color.wheel"))
+    host.wheel_title.setObjectName("sceneFormHeading")
+    header.addWidget(host.wheel_title)
+    header.addStretch(1)
+    host.pick_color_button = host._button("#000000", "ghost")
+    host.pick_color_button.set_icon_kind("color")
+    host.pick_color_button.setMinimumWidth(host._sz(123))
+    header.addWidget(host.pick_color_button)
+    layout.addLayout(header)
+
+    swatches = QGridLayout()
+    swatches.setContentsMargins(0, 0, 0, 0)
+    swatches.setSpacing(host._sz(5))
+    host.color_history_buttons = []
+    for index in range(12):
+        swatch = ColorSwatch(lambda: host._theme_tokens, flat=True)
+        swatch.setFixedSize(host._sz(30), host._sz(30))
+        swatch.hide()
+        host.color_history_buttons.append(swatch)
+        swatches.addWidget(swatch, index // 6, index % 6, Qt.AlignCenter)
+    layout.addLayout(swatches)
+    host.color_wheel = ColorWheel(host.pick_color_button)
+    host.color_wheel.setMinimumHeight(host._sz(192))
+    layout.addWidget(host.color_wheel, 1)
+    return layout
+
+
+def _controls(host: PanelHost) -> QVBoxLayout:
     host.red_slider = host._slider("red")
     host.green_slider = host._slider("green")
     host.blue_slider = host._slider("blue")
@@ -46,81 +90,33 @@ def build_color_section(host: PanelHost) -> GlassCard:
     host.white_slider.setValue(0)
     host.white_value = host._pill("0%")
 
-    # Recent colours first — quick one-tap re-pick (fast on top, fine-tune below).
-    quick_section, quick_layout, _quick_heading = _section(host)
-    quick_section.setObjectName("colorQuickSection")
-    history_header = QHBoxLayout()
-    history_header.setContentsMargins(0, 0, 0, 0)
-    history_header.setSpacing(host._sz(8))
-    host.color_history_label = QLabel(host._tr("color.recent"))
-    host.color_history_label.setObjectName("sceneFormHeading")
-    host.color_history_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-    history_header.addWidget(host.color_history_label)
-    history_header.addStretch(1)
-    host.pick_color_button = host._button(host._tr("color.pick"), "accent_soft")
-    host.pick_color_button.set_icon_kind("color")
-    host.pick_color_button.setMinimumWidth(host._sz(156))
-    history_header.addWidget(host.pick_color_button, 0, Qt.AlignVCenter)
-    quick_layout.addLayout(history_header)
+    layout = QVBoxLayout()
+    layout.setSpacing(host._sz(6))
+    host.color_channels_label = QLabel(host._tr("color.channels"))
+    host.color_light_label = QLabel(host._tr("color.light"))
+    for label in (host.color_channels_label, host.color_light_label):
+        label.setObjectName("sceneFormHeading")
+        label.setMinimumHeight(host._sz(36))
 
-    history_row = QHBoxLayout()
-    history_row.setSpacing(host._sz(8))
-    history_row.setContentsMargins(0, 0, 0, 0)
-    host.color_history_buttons = []
-    for _index in range(12):
-        swatch = ColorSwatch(lambda: host._theme_tokens)
-        swatch_size = host._control_height - 8
-        swatch.setFixedSize(swatch_size, swatch_size)  # square → perfectly round
-        swatch.hide()
-        host.color_history_buttons.append(swatch)
-        history_row.addWidget(swatch)
-    history_row.addStretch(1)
-    quick_layout.addLayout(history_row)
-    host.color_card.content_layout.addWidget(quick_section)
-    host.color_card.content_layout.addWidget(Hairline())
+    def add_row(key, slider, chip):
+        row = host._slider_row(host._tr(key), slider, chip, key)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(host._sz(9))
+        host._slider_labels[key].setFixedWidth(host._sz(102))
+        layout.addLayout(row)
 
-    # Sliders below — precise manual control.
-    channels, channels_layout, host.color_channels_label = _section(host, host._tr("color.channels"))
-    channels.setObjectName("colorChannelsSection")
-    channels_layout.addLayout(
-        host._slider_row(host._tr("slider.red"), host.red_slider, host.red_value, "slider.red")
-    )
-    channels_layout.addLayout(
-        host._slider_row(host._tr("slider.green"), host.green_slider, host.green_value, "slider.green")
-    )
-    channels_layout.addLayout(
-        host._slider_row(host._tr("slider.blue"), host.blue_slider, host.blue_value, "slider.blue")
-    )
-    host.color_card.content_layout.addWidget(channels)
-    host.color_card.content_layout.addWidget(Hairline())
-
-    light, light_layout, host.color_light_label = _section(host, host._tr("color.light"))
-    light.setObjectName("colorLightSection")
-    light_layout.addLayout(
-        host._slider_row(host._tr("slider.brightness"), host.brightness_slider, host.brightness_value, "slider.brightness")
-    )
-    light_layout.addLayout(
-        host._slider_row(host._tr("slider.temperature"), host.temperature_slider, host.temperature_value, "slider.temperature")
-    )
-    light_layout.addLayout(
-        host._slider_row(host._tr("slider.white_led"), host.white_slider, host.white_value, "slider.white_led")
-    )
+    layout.addWidget(host.color_channels_label)
+    add_row("slider.red", host.red_slider, host.red_value)
+    add_row("slider.green", host.green_slider, host.green_value)
+    add_row("slider.blue", host.blue_slider, host.blue_value)
+    layout.addSpacing(host._sz(4))
+    layout.addWidget(Hairline())
+    layout.addSpacing(host._sz(4))
+    layout.addWidget(host.color_light_label)
+    add_row("slider.brightness", host.brightness_slider, host.brightness_value)
+    add_row("slider.temperature", host.temperature_slider, host.temperature_value)
+    add_row("slider.white_led", host.white_slider, host.white_value)
     for widget in (host._slider_labels["slider.white_led"], host.white_slider, host.white_value):
         widget.setToolTip(host._tr("color.white_led_hint"))
         widget.hide()
-    host.color_card.content_layout.addWidget(light)
-    return host.color_card
-
-
-def _section(host: PanelHost, title: str | None = None) -> tuple[QWidget, QVBoxLayout, QLabel | None]:
-    section = QWidget()
-    section.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-    layout = QVBoxLayout(section)
-    layout.setContentsMargins(host._sz(2), host._sz(2), host._sz(2), host._sz(2))
-    layout.setSpacing(host._sz(8))
-    heading = None
-    if title is not None:
-        heading = QLabel(title)
-        heading.setObjectName("sceneFormHeading")
-        layout.addWidget(heading)
-    return section, layout, heading
+    return layout

@@ -116,6 +116,11 @@ def _base_styles(T: dict, is_dark: bool) -> str:
         QLabel#statusText {{
             color: {T["text"]};
             font-size: 12px;
+            font-weight: 400;
+        }}
+        QLabel#stripName {{
+            color: {T["text"]};
+            font-size: 14px;
             font-weight: 600;
         }}
         QLabel {{
@@ -138,14 +143,14 @@ def _base_styles(T: dict, is_dark: bool) -> str:
         }}
         #lastDeviceHint {{
             color: {T["muted"]};
-            font-size: 11px;
-            font-weight: 600;
+            font-size: 13px;
+            font-weight: 400;
             padding-left: 2px;
         }}
         #deviceSectionLabel {{
             color: {T["text_soft"]};
-            font-size: 12px;
-            font-weight: 700;
+            font-size: 16px;
+            font-weight: 600;
         }}
         #deviceStripRow {{
             background: {T["chip"]};
@@ -154,13 +159,13 @@ def _base_styles(T: dict, is_dark: bool) -> str:
         }}
         #deviceStripTitle {{
             color: {T["text"]};
-            font-size: 13px;
-            font-weight: 700;
+            font-size: 14px;
+            font-weight: 600;
         }}
         #deviceStripMeta {{
-            color: {T["muted"]};
-            font-size: 11px;
-            font-weight: 600;
+            color: {T["text_soft"]};
+            font-size: 14px;
+            font-weight: 400;
         }}
         QLabel#deviceExperimentalBadge {{
             color: {badge_text};
@@ -176,9 +181,121 @@ def _base_styles(T: dict, is_dark: bool) -> str:
             font-size: 12px;
             font-weight: 700;
         }}
+        #studioTitle {{
+            color: {T["text"]};
+            font-size: 25px;
+            font-weight: 700;
+        }}
+        #colorStudio #sceneFormHeading, #sceneStudio #sceneFormHeading,
+        #effectStudio #sceneFormHeading, #syncStudio #sceneFormHeading {{
+            font-size: 15px;
+        }}
+        #musicDisplay {{
+            background: {"#0c0d12" if is_dark else "#ffffff"};
+            border: 1px solid {T["surface_border"]};
+            border-radius: 8px;
+        }}
+        QPushButton#musicBand {{
+            background: transparent;
+            border: 1px solid transparent;
+            padding: 0;
+            border-radius: 7px;
+        }}
+        QPushButton#musicBand:hover {{ background: {T["list_hover"]}; }}
+        QPushButton#musicBand:focus {{ border-color: {T["accent_start"]}; }}
+        #musicStudio #sceneFormHeading {{ font-size: 15px; font-weight: 500; }}
+        #musicStudio #sliderLabel, #musicStudio #settingsRowStatus {{ font-size: 14px; }}
+        #syncProfileHeading {{
+            font-size: 18px;
+            font-weight: 600;
+            color: {T["text"]};
+        }}
+        #settingsStudio QLineEdit {{
+            min-height: 28px;
+            padding: 5px 12px;
+            border-radius: 8px;
+        }}
+        #settingsStudio QFrame#settingsList {{
+            background: {"#1b1c1f" if is_dark else "#ffffff"};
+            border-radius: 10px;
+        }}
+        #settingsStudio #languageCombo, #settingsStudio #deviceCombo {{
+            min-height: 34px;
+            padding: 0;
+            border: none;
+            background: transparent;
+        }}
+        #musicStudio QComboBox {{ min-height: 38px; padding: 0; border: 0; }}
+        #colorStudio #sliderLabel, #sceneStudio #sliderLabel, #effectStudio #sliderLabel,
+        #syncStudio #sliderLabel, #syncStudio #settingsRowStatus {{
+            font-size: 13px;
+        }}
+        #sceneStudio QLineEdit, #sceneStudio QComboBox, #sceneForm QLineEdit, #sceneForm QComboBox {{
+            border-radius: 8px;
+            padding: 6px 12px;
+            min-height: 28px;
+        }}
+        #effectStudio QLineEdit, #effectStudio QComboBox, #syncStudio QComboBox {{
+            border-radius: 8px;
+            padding: 5px 10px;
+            min-height: 24px;
+            font-size: 14px;
+        }}
+        #effectStudio QToolButton {{
+            border: 1px solid transparent;
+            background: transparent;
+            padding: 2px;
+            color: {T["text_soft"]};
+            border-radius: 6px;
+            font-size: 14px;
+        }}
+        #effectStudio QToolButton:hover, #effectStudio QToolButton:checked {{
+            background: {T["list_sel"]};
+        }}
+        #effectStudio QToolButton:focus {{
+            border-color: {T["accent_start"]};
+        }}
+        #sceneReadout {{
+            color: {T["text_soft"]};
+            font-size: 14px;
+            font-weight: 500;
+        }}
+        #sceneLibraryTitle, #sceneDialogTitle {{
+            color: {T["text"]};
+            font-size: 18px;
+            font-weight: 600;
+        }}
+        QFrame#sceneForm {{
+            background: {"#1b1c21" if is_dark else "#ffffff"};
+            border: 1px solid {T["field_border"]};
+            border-radius: 8px;
+        }}
+        #sceneForm QPushButton {{
+            border: 1px solid transparent;
+            padding: 0 16px;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
+            background: transparent;
+            color: {T["text_soft"]};
+        }}
+        #sceneForm QPushButton#sceneSave {{
+            color: {"#13151a" if is_dark else "#ffffff"};
+            background: {"#b4d2ff" if is_dark else "#2766bc"};
+        }}
+        #sceneForm QPushButton#sceneSave:disabled {{
+            background: {"#292b32" if is_dark else "#e8eaf0"};
+            color: {T["muted"]};
+        }}
+        #sceneForm QPushButton:hover, #sceneForm QPushButton:focus {{
+            border-color: {T["text_soft"]};
+        }}
+        #sceneStudio QComboBox::drop-down, #sceneForm QComboBox::drop-down {{
+            width: 26px;
+        }}
         /* A text action sitting in a section heading. No padding and no
            minimum height, so it can never make the heading row taller. */
-        QPushButton#musicCheckButton, QPushButton#musicCalibrateButton {{
+        QPushButton#musicCalibrateButton {{
             background: transparent;
             border: 0;
             padding: 0;
@@ -188,16 +305,11 @@ def _base_styles(T: dict, is_dark: bool) -> str:
             font-size: 12px;
             font-weight: 650;
         }}
-        QPushButton#musicCheckButton:hover, QPushButton#musicCalibrateButton:hover {{
+        QPushButton#musicCalibrateButton:hover {{
             color: {T["text"]};
         }}
-        QPushButton#musicCheckButton[active="true"], QPushButton#musicCalibrateButton[active="true"] {{
+        QPushButton#musicCalibrateButton[active="true"] {{
             color: {T["accent_start"]};
-        }}
-        /* Calibrate is as wide as its longest translation; its text starts where
-           the label above it starts rather than floating in the middle. */
-        QPushButton#musicCalibrateButton {{
-            text-align: left;
         }}
         #sceneDivider {{
             background: {T["chip_border"]};
@@ -397,6 +509,10 @@ def _card_styles(T: dict, is_dark: bool) -> str:
             font-weight: 650;
             letter-spacing: 0.1px;
         }}
+        #automationSummary {{
+            color: {T["text_soft"]};
+            font-size: 13px;
+        }}
         #settingsRowCaption {{
             color: {T["muted"]};
             font-size: 11px;
@@ -439,6 +555,18 @@ def _form_styles(T: dict, is_dark: bool) -> str:
             font-size: 13px;
             font-weight: 500;
         }}
+        QTabBar#profileTabs::tab {{
+            color: {T["text_soft"]};
+            background: transparent;
+            padding: 12px 10px;
+            font-size: 14px;
+            border-bottom: 2px solid transparent;
+        }}
+        QTabBar#profileTabs::tab:selected {{
+            color: {T["text"]};
+            border-bottom-color: {T["accent_start"]};
+        }}
+        QTabBar#profileTabs::tab:hover {{ background: {T["surface_soft"]}; }}
         #profileList {{
             background: transparent;
             border: 0;
@@ -512,7 +640,7 @@ def _form_styles(T: dict, is_dark: bool) -> str:
             padding: 14px 16px;
             line-height: 1.35em;
         }}
-        #logOutput, #diagnosticsOutput {{
+        #diagnosticsOutput {{
             background: {T["field"]};
             border: 1px solid {T["field_border"]};
             border-radius: 12px;

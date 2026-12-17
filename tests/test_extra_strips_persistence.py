@@ -176,6 +176,30 @@ def test_a_strip_coming_up_cancels_its_retry() -> None:
     assert handler._restore_timers == {}
 
 
+def test_extra_loss_starts_one_bounded_schedule_for_a_saved_strip_only():
+    handler, host = _handler(saved=["AA:BB"])
+    host._is_connected = True
+    handler.on_mirror_lost("aa:bb")
+    timer = handler._restore_timers["AA:BB"]
+    assert timer.interval() == 10000
+    handler.on_mirror_lost("AA:BB")
+    handler.on_mirror_lost("CC:DD")
+    assert handler._restore_timers == {"AA:BB": timer}
+    handler._remove_extra("AA:BB")
+    handler.on_mirror_lost("AA:BB")
+    assert not handler._restore_timers
+
+
+def test_late_extra_loss_does_not_restart_search_after_recovery_or_disconnect():
+    handler, host = _handler(saved=["AA:BB"], mirrors=["AA:BB"])
+    host._is_connected = True
+    handler.on_mirror_lost("AA:BB")
+    host._ble.mirrors.clear()
+    host._is_connected = False
+    handler.on_mirror_lost("AA:BB")
+    assert not handler._restore_timers
+
+
 # ── promotion keeps the stored set truthful ───────────────────────────
 
 def test_promoting_moves_the_new_primary_out_of_the_extras() -> None:

@@ -8,9 +8,11 @@ LumaBLE 可以扫描附近受支持的蓝牙灯带控制器、连接设备、调
 
 作者：`dollza`
 
-版本：`0.4.7 beta`
+版本：`0.5.0 beta`。
 
-可在 [Releases 页面](https://github.com/DanKo12345/lumable/releases) 下载最新的 Windows 构建。
+可在 [Releases 页面](https://github.com/DanKo12345/lumable/releases/tag/v0.5.0-beta) 下载最新的 Windows 构建。
+
+如果你使用的是 0.4.7 或更早的版本，请先手动安装 0.5.0。便携版请将整个 ZIP 解压到新文件夹，保留 `LumaBLE.portable`。从 0.5.0 开始，后续已签名的版本可在应用内下载和安装。
 
 如果发现错误，或者控制器无法正常工作，请创建
 [Issue](https://github.com/DanKo12345/lumable/issues)。
@@ -21,9 +23,11 @@ LumaBLE 可以扫描附近受支持的蓝牙灯带控制器、连接设备、调
 - [Русский](README.ru.md)
 - [Español](README.es.md)
 
-![LumaBLE 屏幕与音乐预览](docs/images/lumable-screen-preview-0.4.4-dark.png)
+![LumaBLE 新版颜色界面和侧栏灯带控制](docs/images/lumable-color-0.5.0.png)
 
-*预览颜色仅供展示；未连接灯带或音频设备。*
+*0.5.0 beta 界面。灯光颜色与连接状态仅供演示。*
+
+[对比 0.4.7 和 0.5.0](docs/releases/0.5.0-before-after.md)
 
 ## 主要功能
 
@@ -65,7 +69,7 @@ LumaBLE 可以扫描附近受支持的蓝牙灯带控制器、连接设备、调
 
 - **BanlanX SP630E 和其他 Zengge LEDnetWF 型号**：LumaBLE 可识别这些控制器，但不会发送控制命令。
 
-## Windows 安装
+## 在 Windows 上开始使用
 
 ```powershell
 py -3.11 -m venv .venv

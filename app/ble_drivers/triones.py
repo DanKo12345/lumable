@@ -63,6 +63,7 @@ TRIONES_EFFECTS: tuple[EffectPreset, ...] = (
 
 class TrionesDriver(lednet_classic.LednetClassicState, LedBleDriver):
     id = "triones"
+    brightness_via_rgb = True
     display_name = "Triones"
     name_tokens = (
         "triones",

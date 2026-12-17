@@ -7,7 +7,6 @@ from .clickable_label import ClickableLabel
 from .color_picker_overlay import ColorPickerOverlay
 from .color_swatch import ColorSwatch
 from .effect_preview_strip import EffectPreviewStrip
-from .glass_card import GlassCard
 from .icon_tile import IconTile
 from .license_overlay import LicenseOverlay
 from .liquid_button import LiquidButton
@@ -34,7 +33,6 @@ __all__ = [
     "ColorPickerOverlay",
     "ColorSwatch",
     "EffectPreviewStrip",
-    "GlassCard",
     "IconTile",
     "LicenseOverlay",
     "LiquidButton",

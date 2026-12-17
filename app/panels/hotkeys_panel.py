@@ -5,13 +5,14 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app.hotkeys import ACTIONS, SUGGESTED_HOTKEYS
 from app.panels.list_rows import BTN_H, BTN_W, divider, list_container, list_row, plain_row
+from app.panels.studio_section import StudioSection
 from app.panels.types import PanelHost
-from app.widgets import GlassCard
 from app.widgets.hotkey_capture_edit import HotkeyCaptureEdit
+from app.widgets.studio_action import StudioAction
 
 
-def build_hotkeys_section(host: PanelHost) -> GlassCard:
-    host.hotkeys_card = host._card(
+def build_hotkeys_section(host: PanelHost) -> StudioSection:
+    host.hotkeys_card = StudioSection(
         host._tr("hotkeys.title"), host._tr("hotkeys.subtitle"), icon="keyboard"
     )
     host.hotkeys_card.setMinimumHeight(host._sz(250))
@@ -20,7 +21,7 @@ def build_hotkeys_section(host: PanelHost) -> GlassCard:
     master_row, master_controls, _, _, _ = list_row(
         host, "keyboard", "#78a7ff", host._tr("hotkeys.title"), with_status=False
     )
-    host.hotkeys_toggle_button = host._button(host._tr("hotkeys.toggle_off"), "ghost")
+    host.hotkeys_toggle_button = StudioAction(host._tr("hotkeys.toggle_off"))
     host.hotkeys_toggle_button.setCheckable(True)
     host.hotkeys_toggle_button.setFixedSize(host._sz(BTN_W), host._sz(BTN_H))
     master_controls.addWidget(host.hotkeys_toggle_button, 0, Qt.AlignVCenter)
@@ -75,7 +76,7 @@ def build_hotkeys_section(host: PanelHost) -> GlassCard:
 
     reset_row = QHBoxLayout()
     reset_row.setContentsMargins(0, host._sz(8), host._sz(14), host._sz(8))
-    host.hotkeys_reset_button = host._button(host._tr("hotkeys.reset"), "ghost")
+    host.hotkeys_reset_button = StudioAction(host._tr("hotkeys.reset"), "refresh-cw")
     reset_row.addStretch(1)
     reset_row.addWidget(host.hotkeys_reset_button)
     controls.addLayout(reset_row)

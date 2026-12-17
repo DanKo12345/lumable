@@ -240,6 +240,7 @@ def test_notification_setup_cannot_block_the_command_lock_indefinitely(monkeypat
         await asyncio.Event().wait()
 
     client = SimpleNamespace(services=[service], start_notify=AsyncMock(side_effect=stuck))
+    controller._client = client
     monkeypatch.setattr(module, "WRITE_TIMEOUT_SECONDS", 0.02)
     assert not asyncio.run(asyncio.wait_for(controller._listen_for_state(client), 1))
     client.start_notify.assert_awaited_once()

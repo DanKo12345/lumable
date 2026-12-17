@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QLabel, QLayout, QLineEdit, QMenu, QWidget
+from PySide6.QtWidgets import QAbstractButton, QLabel, QLayout, QLineEdit, QMenu, QWidget
 
 from app.widgets import (
     AccentPreview,
     EffectPreviewStrip,
-    GlassCard,
     LiquidButton,
     LiquidSlider,
     SceneTileGrid,
@@ -17,6 +16,11 @@ from app.widgets import (
     ValueChip,
 )
 from app.widgets.capture_area_selector import CaptureAreaSelector
+from app.widgets.color_studio import ColorWheel, DeskPreview
+from app.widgets.studio_action import StudioAction
+
+if TYPE_CHECKING:
+    from app.panels.studio_section import StudioSection
 
 
 class PanelHost(Protocol):
@@ -26,53 +30,70 @@ class PanelHost(Protocol):
     _is_dark: bool
     _effect_key_by_code: dict[int, str]
 
-    device_card: GlassCard
+    device_card: QWidget
     device_combo: StaticPopupComboBox
-    scan_button: LiquidButton
+    scan_button: QAbstractButton
     last_device_label: QLabel
     device_onboarding_label: QLabel
     device_status: QLabel
     device_primary_meta: QLabel
     device_primary_experimental: QLabel
     device_picker_experimental: QLabel
-    strip_check_button: LiquidButton
-    strip_check_report: LiquidButton
-    strip_check_yes: LiquidButton
-    strip_check_no: LiquidButton
+    strip_check_button: QAbstractButton
+    strip_check_report: QAbstractButton
+    strip_check_yes: QAbstractButton
+    strip_check_no: QAbstractButton
     strip_check_status: QLabel
     scenes_create_heading: QLabel
     scenes_saved_heading: QLabel
     scenes_empty_label: QLabel
     scenes_empty_state: QWidget
     scenes_grid: SceneTileGrid
+    new_scene_button: LiquidButton
+    scene_readout: QLabel
+    scenes_card: QWidget
+    groups_card: QWidget
+    groups_toggle: LiquidButton
+    groups_create_row: QWidget
     groups_empty_state: QWidget
-    connect_button: LiquidButton
-    disconnect_button: LiquidButton
-    logs_toggle_button: LiquidButton
-    supported_controllers_button: LiquidButton
-    rename_device_button: LiquidButton
+    connect_button: QAbstractButton
+    disconnect_button: QAbstractButton
+    logs_toggle_button: QAbstractButton
+    supported_controllers_button: QAbstractButton
+    rename_device_button: QAbstractButton
 
-    api_card: GlassCard
-    mqtt_card: GlassCard
-    api_enable_button: LiquidButton
+    api_card: StudioSection
+    mqtt_card: StudioSection
+    hotkeys_card: StudioSection
+    automations_bridge_card: StudioSection
+    app_triggers_card: StudioSection
+    hotkeys_toggle_button: StudioAction
+    mqtt_enable_button: StudioAction
+    mqtt_tls_button: StudioAction
+    app_triggers_toggle_button: StudioAction
+    api_disconnect_phones_button: StudioAction
+    api_enable_button: StudioAction
     api_status_label: QLabel
-    api_reveal_button: LiquidButton
+    api_reveal_button: StudioAction
     api_token_label: QLabel
     api_port_label: QLabel
     api_token_field: QLineEdit
-    api_copy_token_button: LiquidButton
-    api_regenerate_button: LiquidButton
+    api_copy_token_button: StudioAction
+    api_regenerate_button: StudioAction
     api_port_field: QLineEdit
-    api_lan_button: LiquidButton
+    api_lan_button: StudioAction
     api_lan_host_field: QLineEdit
     api_lan_warning: QLabel
     api_security_note: QLabel
-    api_advanced_toggle: LiquidButton
+    api_advanced_toggle: StudioAction
     api_advanced_container: QWidget
-    api_help_button: LiquidButton
-    api_pair_button: LiquidButton
+    api_help_button: StudioAction
+    api_pair_button: StudioAction
 
-    color_card: GlassCard
+    color_card: QWidget
+    color_wheel: ColorWheel
+    wheel_title: QLabel
+    desk_preview: DeskPreview
     preview: AccentPreview
     red_slider: LiquidSlider
     green_slider: LiquidSlider
@@ -90,18 +111,13 @@ class PanelHost(Protocol):
     pick_color_button: LiquidButton
     power_button: LiquidButton
 
-    effects_card: GlassCard
+    effects_card: QWidget
     effect_combo: StaticPopupComboBox
     effect_preview: EffectPreviewStrip
     speed_slider: LiquidSlider
     speed_value: ValueChip
 
-    configs_card: GlassCard
-    configs_library_label: QLabel
-    configs_library_hint: QLabel
-    configs_saved_label: QLabel
-    configs_saved_hint: QLabel
-    profile_name: object
+    configs_card: QWidget
     save_profile_button: LiquidButton
     profile_list: object
     import_profiles_button: LiquidButton
@@ -110,10 +126,9 @@ class PanelHost(Protocol):
     configs_reset_menu: QMenu
     reset_profiles_action: QAction
 
-    log_output: object
-    check_update_button: LiquidButton
+    check_update_button: QAbstractButton
 
-    diagnostics_card: GlassCard
+    diagnostics_card: QWidget
     diagnostics_output: object
     diagnostics_support_label: QLabel
     diagnostics_report_label: QLabel
@@ -124,22 +139,21 @@ class PanelHost(Protocol):
     diagnostics_update_label: QLabel
     diagnostics_update_hint: QLabel
     diagnostics_tools_list: QWidget
-    copy_diagnostics_button: LiquidButton
-    report_device_button: LiquidButton
-    show_logs_button: LiquidButton
-    export_diagnostics_button: LiquidButton
-    export_scan_button: LiquidButton
+    copy_diagnostics_button: QAbstractButton
+    report_device_button: QAbstractButton
+    show_logs_button: QAbstractButton
+    export_diagnostics_button: QAbstractButton
+    export_scan_button: QAbstractButton
 
-    schedule_card: GlassCard
-    schedule_runtime_note: QLabel
-    schedule_toggle_button: LiquidButton
-    schedule_startup_button: LiquidButton
+    schedule_card: QWidget
+    schedule_toggle_button: QAbstractButton
+    schedule_startup_button: QAbstractButton
     schedule_on_label: QLabel
     schedule_off_label: QLabel
     schedule_on_time: TimeButton
     schedule_off_time: TimeButton
 
-    ambient_card: GlassCard
+    ambient_card: QWidget
     ambient_toggle_button: LiquidButton
     ambient_area_selector: CaptureAreaSelector
     ambient_monitor_combo: object
@@ -149,21 +163,15 @@ class PanelHost(Protocol):
     ambient_smoothing_slider: LiquidSlider
     ambient_smoothing_value: ValueChip
 
-    music_card: GlassCard
-    music_mode_label: QLabel
+    music_card: QWidget
     music_status_label: QLabel
-    music_source_label: QLabel
-    music_source_description: QLabel
     music_reaction_label: QLabel
-    music_colors_label: QLabel
     music_toggle_button: LiquidButton
     music_source_combo: StaticPopupComboBox
-    music_controls: QWidget
+    music_wave: QWidget
     music_band_captions: dict[str, QLabel]
 
     def _tr(self, key: str, **kwargs: object) -> str: ...
-
-    def _card(self, title: str, subtitle: str | None = None, icon: str | None = None) -> GlassCard: ...
 
     def _button(self, text: str, role: str) -> LiquidButton: ...
 

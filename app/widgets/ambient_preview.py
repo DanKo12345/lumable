@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -17,6 +17,18 @@ class AmbientPreview(QWidget):
     so the ambient card fits the rest of the UI. Shows a neutral surface when
     idle and the live colour with a soft gloss when streaming.
     """
+
+    changed = Signal()
+
+    def _redraw(self) -> None:
+        self.update()
+        self.changed.emit()
+
+    def light_pair(self, *, source: bool) -> Zones | None:
+        if self._zone_layout:
+            return self._zone_source if source else self._zone_final
+        rgb = self._raw if source else self._color
+        return (rgb, rgb) if rgb is not None else None
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -39,18 +51,22 @@ class AmbientPreview(QWidget):
             self.clear()
 
     def set_zone_source(self, zones: Zones) -> None:
+        if self._zone_source == zones:
+            return
         self._zone_source = zones
-        self.update()
+        self._redraw()
 
     def set_zone_final(self, zones: Zones) -> None:
+        if self._zone_final == zones:
+            return
         self._zone_final = zones
-        self.update()
+        self._redraw()
 
     def set_color(self, red: int, green: int, blue: int) -> None:
         self._color = (int(red), int(green), int(blue))
         self._raw = None
         self._single = True
-        self.update()
+        self._redraw()
 
     def set_colors(self, raw: tuple[int, int, int], final: tuple[int, int, int]) -> None:
         """Show the screen's raw colour on the left and what the strip gets on
@@ -58,13 +74,15 @@ class AmbientPreview(QWidget):
         self._raw = (int(raw[0]), int(raw[1]), int(raw[2]))
         self._color = (int(final[0]), int(final[1]), int(final[2]))
         self._single = False
-        self.update()
+        self._redraw()
 
     def set_source(self, rgb: tuple[int, int, int]) -> None:
         """Replace only the left-hand capsule: the screen as it was captured."""
+        if not self._single and self._raw == rgb:
+            return
         self._raw = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
         self._single = False
-        self.update()
+        self._redraw()
 
     def set_final(self, rgb: tuple[int, int, int]) -> None:
         """Replace only the right-hand capsule, keeping the screen colour shown.
@@ -75,9 +93,11 @@ class AmbientPreview(QWidget):
         together they would blink the left half in step with the right, which is
         a rate the capture never ran at.
         """
+        if not self._single and self._color == rgb:
+            return
         self._color = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
         self._single = False
-        self.update()
+        self._redraw()
 
     def clear_final(self) -> None:
         """Nothing is being shown any more, but the screen is still being read."""
@@ -85,7 +105,7 @@ class AmbientPreview(QWidget):
             return
         self._color = None
         self._zone_final = None
-        self.update()
+        self._redraw()
 
     def clear(self) -> None:
         self._color = None
@@ -93,7 +113,7 @@ class AmbientPreview(QWidget):
         self._zone_source = None
         self._zone_final = None
         self._single = False
-        self.update()
+        self._redraw()
 
     def _fill_capsule(self, painter: QPainter, rect: QRectF, rgb: tuple[int, int, int]) -> None:
         radius = min(16.0, rect.height() / 2.0)

@@ -7,6 +7,8 @@ from PySide6.QtWidgets import QGraphicsOpacityEffect, QHBoxLayout, QLineEdit, QW
 from app.scene_presets import SCENE_PRESETS
 from app.storage import save_settings
 from app.widgets import StaticPopupComboBox
+from app.widgets.settings_studio import SettingsCombo
+from app.widgets.studio_action import StudioAction
 from app.widgets.themed_line_edit import ThemedLineEdit
 
 
@@ -51,7 +53,7 @@ class AppTriggerUiController:
 
     def _new_scene_combo(self, selected: str) -> StaticPopupComboBox:
         host = self._host
-        combo = StaticPopupComboBox(lambda: host._theme_tokens, lambda: host._is_dark)
+        combo = SettingsCombo(host, stretch=True)
         combo.setMinimumHeight(host._control_height)
         combo.setMinimumWidth(host._sz(140))
         for key, name in self._scene_options():
@@ -94,7 +96,7 @@ class AppTriggerUiController:
         app_input.setMinimumHeight(host._control_height)
         app_input.editingFinished.connect(self._persist)
         combo = self._new_scene_combo(scene)
-        remove = host._button(host._tr("app_triggers.remove_rule"), "ghost")
+        remove = StudioAction(host._tr("app_triggers.remove_rule"))
         remove.clicked.connect(lambda _checked=False, w=row: self._remove_row(w))
         row_layout.addWidget(app_input, 1)
         row_layout.addWidget(combo)

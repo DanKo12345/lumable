@@ -93,16 +93,6 @@ class StaticPopupComboBox(QComboBox):
         self._list = list_widget
         self._popup_parent = host
 
-    def _composite(self, top: QColor, base: QColor) -> QColor:
-        alpha = top.alphaF()
-        inv = 1.0 - alpha
-        return QColor(
-            round(top.red() * alpha + base.red() * inv),
-            round(top.green() * alpha + base.green() * inv),
-            round(top.blue() * alpha + base.blue() * inv),
-            255,
-        )
-
     def _apply_popup_style(self) -> None:
         if self._popup is None or self._list is None:
             return

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from json import JSONDecodeError
 from pathlib import Path
 from typing import Any, Protocol
@@ -22,7 +23,6 @@ class ProfileActionsHost(Protocol):
     _profile_controller: ProfileController
     _schedule_ctrl: ScheduleController
 
-    profile_name: Any
     profile_list: Any
     red_slider: Any
     green_slider: Any
@@ -72,14 +72,49 @@ class ProfileActions:
 
     def save_profile(self) -> None:
         host = self._host
-        host._profile_controller.save_profile(
-            host.profile_name.text(),
+        labels = {
+            "title": host._tr("profiles.new"),
+            "prompt": host._tr("profiles.name"),
+            "cancel": host._tr("dialog.cancel"),
+            "ok": host._tr("configs.save"),
+        }
+        overlay = ProfileRenameOverlay(labels, "", host)
+        self._rename_overlay = overlay
+        overlay.name_input.setPlaceholderText(host._tr("configs.placeholder"))
+        overlay.nameSelected.connect(self._request_save)
+        overlay.closed.connect(lambda: setattr(self, "_rename_overlay", None))
+        overlay.open()
+
+    def _request_save(self, name: str) -> None:
+        host = self._host
+        normalized = name.strip().casefold()
+        for profile in host._profile_controller.profiles:
+            display = localization_manager.profile_name(profile)
+            if normalized in (profile["name"].casefold(), display.casefold()):
+                if profile.get("preset_key"):
+                    host._show_error(host._tr("error.profile_name_exists"))
+                    return
+                self._confirm(
+                    host._tr("profiles.replace_title"),
+                    host._tr("profiles.replace_text", name=display),
+                    host._tr("configs.save"),
+                    lambda name=display: self._save_named_profile(name),
+                )
+                return
+        self._save_named_profile(name)
+
+    def _save_named_profile(self, name: str) -> None:
+        host = self._host
+        saved = host._profile_controller.save_profile(
+            name,
             host._collect_state,
             host._show_error,
             host._log,
             host._tr,
             host.profile_list,
         )
+        if saved:
+            host.profile_list.reveal_profile(name.strip())
 
     def selected_profile(self) -> dict | None:
         return self._host._profile_controller.selected_profile(self._host.profile_list)
@@ -91,6 +126,8 @@ class ProfileActions:
             host._show_error(host._tr("error.select_profile_first"))
             return
         self.apply_profile_payload(profile, announce_load=True)
+        host.profile_list.applied_name = profile["name"]
+        host.profile_list.viewport().update()
 
     def delete_selected_profile(self) -> None:
         host = self._host
@@ -98,15 +135,19 @@ class ProfileActions:
         if profile is None:
             host._show_error(host._tr("error.select_profile_first"))
             return
-        labels = {
-            "title": host._tr("configs.delete_confirm_title"),
-            "message": host._tr("configs.delete_confirm_text", name=localization_manager.profile_name(profile)),
-            "cancel": host._tr("dialog.cancel"),
-            "confirm": host._tr("configs.delete_confirm"),
-        }
+        self._confirm(
+            host._tr("configs.delete_confirm_title"),
+            host._tr("configs.delete_confirm_text", name=localization_manager.profile_name(profile)),
+            host._tr("configs.delete_confirm"),
+            self._delete_selected_profile_after_confirm,
+        )
+
+    def _confirm(self, title: str, message: str, confirm: str, action: Callable[[], None]) -> None:
+        host = self._host
+        labels = {"title": title, "message": message, "cancel": host._tr("dialog.cancel"), "confirm": confirm}
         overlay = ProfileConfirmOverlay(labels, host, confirm_role="danger")
         self._confirm_overlay = overlay
-        overlay.confirmed.connect(self._delete_selected_profile_after_confirm)
+        overlay.confirmed.connect(action)
         overlay.closed.connect(lambda: setattr(self, "_confirm_overlay", None))
         overlay.open()
 
@@ -150,6 +191,15 @@ class ProfileActions:
 
     def reset_profiles(self) -> None:
         host = self._host
+        self._confirm(
+            host._tr("configs.menu_reset"), host._tr("profiles.reset_text"),
+            host._tr("configs.reset"), self._reset_after_confirm,
+        )
+
+    def _reset_after_confirm(self) -> None:
+        host = self._host
+        host.profile_list.tabs.setCurrentIndex(0)
+        host.profile_list.applied_name = None
         host._profile_controller.reset_profiles(
             host.profile_list,
             host._log,

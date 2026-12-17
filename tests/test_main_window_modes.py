@@ -467,7 +467,8 @@ def test_connection_actions_show_only_relevant_buttons() -> None:
     window = MainWindow()
     try:
         window.show()
-        select_section(window, "settings")  # device controls live on the Settings page
+        select_section(window, "settings")
+        window.settings_panel.devices.click()
         app.processEvents()
         window._devices = [{"name": "Demo", "address": "AA:BB:CC:DD:EE:FF", "rssi": "-40"}]
         window._scan_in_progress = False
@@ -789,11 +790,13 @@ def test_shortcuts_do_not_fire_while_text_input_has_focus() -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             QApplication.setActiveWindow(window)
-        select_section(window, "profiles")  # profile name input lives on the Profiles page
+        select_section(window, "profiles")
+        window.save_profile_button.click()
+        field = window._profile_actions._rename_overlay.name_input
         app.processEvents()
-        window.profile_name.setFocus()
+        field.setFocus()
         app.processEvents()
-        if QApplication.focusWidget() is not window.profile_name:
+        if QApplication.focusWidget() is not field:
             pytest.skip("window could not take keyboard focus in this environment")
         window._activate_quick_mode = lambda mode_key: calls.append(mode_key)
 

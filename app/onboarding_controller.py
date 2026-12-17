@@ -50,6 +50,8 @@ class OnboardingController:
         tr = self._window._tr
         return {
             "skip": tr("onboarding.skip"),
+            "pause": tr("onboarding.pause"),
+            "resume": tr("onboarding.resume"),
             "back": tr("onboarding.back"),
             "next": tr("onboarding.next"),
             "finish": tr("onboarding.finish"),
@@ -116,7 +118,7 @@ class OnboardingController:
                 },
                 {
                     "section": "settings",
-                    "target": "device_status_card",
+                    "target": "strip_remote",
                     "icon": "circle-dot",
                     "title": tr("onboarding.tour_status_title"),
                     "body": tr("onboarding.tour_status_body"),

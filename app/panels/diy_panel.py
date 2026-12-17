@@ -4,21 +4,28 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from app.diy_effects import TRANSITIONS
-from app.panels.card_header import add_pro_badge
+from app.panels.card_header import pro_badge
 from app.panels.list_rows import Hairline
 from app.panels.types import PanelHost
-from app.widgets import GlassCard, StaticPopupComboBox
+from app.widgets import StaticPopupComboBox
 from app.widgets.diy_preview_strip import DiyPreviewStrip
 from app.widgets.drag_reorder_list import DragReorderList
 from app.widgets.segmented_control import SegmentedControl
 
 
-def build_diy_section(host: PanelHost) -> GlassCard:
-    host.diy_card = host._card(host._tr("diy.title"), host._tr("diy.subtitle"), icon="pen-tool")
-    host.diy_card.setMinimumHeight(host._sz(340))
-    host.diy_card.content_layout.setSpacing(host._sz(12))
-
-    host.diy_lock_label = add_pro_badge(host, host.diy_card, "diy.pro_locked")
+def build_diy_section(host: PanelHost) -> QWidget:
+    host.diy_card = QWidget()
+    content = QVBoxLayout(host.diy_card)
+    content.setContentsMargins(0, 0, 0, 0)
+    content.setSpacing(host._sz(12))
+    header = QHBoxLayout()
+    host.diy_title = QLabel(host._tr("diy.title"))
+    host.diy_title.setObjectName("sceneLibraryTitle")
+    header.addWidget(host.diy_title)
+    host.diy_lock_label = pro_badge(host, "diy.pro_locked")
+    header.addWidget(host.diy_lock_label, 0, Qt.AlignVCenter)
+    header.addStretch()
+    content.addLayout(header)
 
     library, library_layout, host.diy_library_label, host.diy_library_hint = _section(
         host, "diy.library"
@@ -44,8 +51,8 @@ def build_diy_section(host: PanelHost) -> GlassCard:
     library_row.addWidget(host.diy_share_button, 0, Qt.AlignVCenter)
     library_row.addWidget(host.diy_import_button, 0, Qt.AlignVCenter)
     library_layout.addLayout(library_row)
-    host.diy_card.content_layout.addWidget(library)
-    host.diy_card.content_layout.addWidget(Hairline())
+    content.addWidget(library)
+    content.addWidget(Hairline())
 
     timeline, timeline_layout, host.diy_timeline_label, host.diy_timeline_hint = _section(
         host, "diy.timeline", "diy.timeline_hint"
@@ -64,8 +71,8 @@ def build_diy_section(host: PanelHost) -> GlassCard:
     add_row.addWidget(host.diy_add_button)
     add_row.addStretch(1)
     timeline_layout.addLayout(add_row)
-    host.diy_card.content_layout.addWidget(timeline)
-    host.diy_card.content_layout.addWidget(Hairline())
+    content.addWidget(timeline)
+    content.addWidget(Hairline())
 
     # The hint under the heading says how long one loop really takes.
     playback, playback_layout, host.diy_playback_label, host.diy_playback_hint = _section(
@@ -102,7 +109,8 @@ def build_diy_section(host: PanelHost) -> GlassCard:
     host.diy_run_button.setMinimumHeight(host._sz(42))
     run_row.addWidget(host.diy_run_button)
     playback_layout.addLayout(run_row)
-    host.diy_card.content_layout.addWidget(playback)
+    content.addWidget(playback)
+    content.addStretch()
     return host.diy_card
 
 

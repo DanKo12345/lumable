@@ -435,6 +435,8 @@ class LocalApiController:
             host.api_status_label.setText(host._tr("api.start_failed"))
         else:
             host.api_status_label.setText(host._tr("api.status_off"))
+        if hasattr(host, "settings_panel"):
+            host.settings_panel.sync_api(running, loopback, failed=config["enabled"] and not running)
         self._refresh_phones()
 
     def relocalize(self) -> None:

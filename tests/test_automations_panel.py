@@ -16,7 +16,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from automation_screen import make_rule
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication
 
 from app.automation.controller import (
     PAUSE_ACTIVE,
@@ -36,7 +36,7 @@ from app.automation_ui_controller import (
     trigger_text,
 )
 from app.localization import localization_manager
-from app.widgets import LiquidButton
+from app.widgets.automation_studio import RuleSwitch
 
 
 def _tr(key: str, **kwargs: object) -> str:
@@ -285,12 +285,13 @@ def test_each_pause_state_is_drawn_differently(screen) -> None:
 
 def test_the_pause_row_is_gone_when_there_is_nothing_to_pause(screen) -> None:
     host, controller = screen
-    assert host.automations_pause_row.isHidden() is False
+    assert host.automations_pause_button.isHidden() is False
+    assert host.automations_pause_row.isHidden() is True
 
     host._automations.enabled = False
     controller.sync_controls()
     assert host.automations_pause_row.isHidden() is True
-    assert host.automations_pause_divider.isHidden() is True
+    assert host.automations_pause_button.isHidden() is True
 
     host._automations.enabled = True
     host._automations.running = False  # the engine never came up
@@ -371,7 +372,7 @@ def test_the_rule_list_draws_a_row_per_rule(screen) -> None:
     controller.sync_controls()
 
     assert host.automations_empty_hint.isHidden() is True
-    titles = [row.findChildren(QLabel)[0].text() for row in controller._rows]
+    titles = [row.edit.title for row in controller._rows]
     assert titles == ["Evening", rule_headline(host._automations.rules()[1], _tr)]
     assert titles[1].startswith(_tr("automations.action_power_on"))
 
@@ -387,10 +388,10 @@ def test_an_empty_rule_list_explains_itself(screen) -> None:
     assert host.automations_rules_list.isHidden() is True
 
 
-def _row_toggle(controller, index: int) -> LiquidButton:
+def _row_toggle(controller, index: int) -> RuleSwitch:
     """The on/off switch in a row — the checkable one; Edit sits beside it."""
     buttons = [
-        button for button in controller._rows[index].findChildren(LiquidButton) if button.isCheckable()
+        button for button in controller._rows[index].findChildren(RuleSwitch) if button.isCheckable()
     ]
     assert len(buttons) == 1
     return buttons[0]

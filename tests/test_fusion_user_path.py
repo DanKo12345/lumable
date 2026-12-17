@@ -167,8 +167,8 @@ def test_two_zone_row_swaps_tests_and_restores_the_same_strip(window, monkeypatc
     monkeypatch.setattr(window._ble, "restore_screen_zones", restored.append)
     window._ambient_ui.refresh_status()
     assert not window.ambient_layout_row.isHidden()
-    assert window.ambient_layout_segment.current_key() == "single"
-    _click_second_segment(window.ambient_layout_segment)
+    assert window.ambient_layout_choice.currentData() == "single"
+    QTest.keyClick(window.ambient_layout_choice, Qt.Key_Down)
     assert window._settings["ambient"]["layout"] == "zones"
     assert not window.ambient_zone_actions.isHidden()
     assert not window.ambient_zone_test_button.isEnabled()
@@ -208,7 +208,7 @@ def test_unsupported_strip_hides_layout_without_erasing_it(window, monkeypatch) 
 
     monkeypatch.setattr(window._ble, "_driver", GoveeH617ADriver())
     window._ambient_ui.refresh_status()
-    _click_second_segment(window.ambient_layout_segment)
+    QTest.keyClick(window.ambient_layout_choice, Qt.Key_Down)
     monkeypatch.setattr(window._ble, "mirror_addresses", lambda: ["second"])
     window._ble.mirrors_changed.emit(["second"])
     assert window.ambient_layout_row.isHidden()
@@ -229,12 +229,12 @@ def test_manual_picker_changes_one_half_and_returning_to_screen_resumes_capture(
     monkeypatch.setattr(window._ble, "set_screen_zones_stream", lambda zones, observer: not screen_writes.append(zones))
     monkeypatch.setattr(window._ble, "set_manual_zone_colors", lambda zones: not manual_writes.append(zones))
     window._ambient_ui.refresh_status()
-    _click_second_segment(window.ambient_layout_segment)
+    QTest.keyClick(window.ambient_layout_choice, Qt.Key_Down)
     QTest.mouseClick(window.ambient_toggle_button, Qt.LeftButton)
     _pump(app, 3.0, until=lambda: bool(screen_writes))
     assert screen_writes
 
-    _click_second_segment(window.ambient_zone_source_segment)
+    QTest.keyClick(window.ambient_zone_source_choice, Qt.Key_Down)
     assert not window._ambient_ui.is_running()
     assert not window._ambient_ui._ambient.is_running()
     assert window.ambient_preview.isHidden()
@@ -261,7 +261,7 @@ def test_manual_picker_changes_one_half_and_returning_to_screen_resumes_capture(
     assert window._settings["ambient"]["zone_colors"] == manual_writes[-1]
 
     count = len(screen_writes)
-    QTest.mouseClick(window.ambient_zone_source_segment, Qt.LeftButton, pos=QPoint(30, 18))
+    QTest.keyClick(window.ambient_zone_source_choice, Qt.Key_Up)
     assert window._ambient_ui.is_running()
     assert window.ambient_manual_zones.isHidden()
     _pump(app, 3.0, until=lambda: len(screen_writes) > count)
@@ -278,8 +278,8 @@ def test_manual_edit_with_power_off_is_only_a_draft(window, monkeypatch) -> None
     monkeypatch.setattr(window._ble, "set_power", power_writes.append)
     window.power_button.setChecked(False)
     window._ambient_ui.refresh_status()
-    _click_second_segment(window.ambient_layout_segment)
-    _click_second_segment(window.ambient_zone_source_segment)
+    QTest.keyClick(window.ambient_layout_choice, Qt.Key_Down)
+    QTest.keyClick(window.ambient_zone_source_choice, Qt.Key_Down)
     colors = ((5, 10, 15), (32, 64, 128))
     window._ambient_ui._commit_manual_zone_colors(colors)
     assert not manual_writes
@@ -290,6 +290,31 @@ def test_manual_edit_with_power_off_is_only_a_draft(window, monkeypatch) -> None
     assert manual_writes == [colors]
 
 
+def test_response_profiles_and_fine_tuning_share_the_saved_settings(window):
+    profile = window.ambient_profile_segment
+    fine = window.ambient_fine_tune
+    details = window.ambient_card.details
+    assert details.isHidden()
+    profile.resize(900, 90)
+    QTest.mouseClick(profile, Qt.LeftButton, pos=QPoint(450, 45))
+    assert window._settings["ambient"]["profile"] == "game"
+    QTest.keyClick(profile, Qt.Key_Right)
+    assert window._settings["ambient"]["profile"] == "movie"
+    QTest.mouseClick(fine, Qt.LeftButton)
+    assert not details.isHidden()
+    window.ambient_saturation_slider.setValue(39)
+    window.ambient_smoothing_slider.setValue(72)
+    QTest.keyClick(window.ambient_area_selector.segments, Qt.Key_End)
+    QTest.keyClick(fine, Qt.Key_Space)
+    assert details.isHidden()
+    summary = fine.accessibleDescription()
+    assert "39%" in summary and "72%" in summary
+    region = window.ambient_area_selector.current_region()
+    assert region != "full" and window._tr(f"ambient.region.{region}") in summary
+    QTest.mouseClick(fine, Qt.LeftButton)
+    assert profile.current_key() == "movie"
+    assert window.ambient_saturation_slider.value() == 39
+    assert window.ambient_smoothing_slider.value() == 72
 
 def test_manual_colours_chosen_while_the_strip_was_away_reach_it_when_it_returns(window, monkeypatch) -> None:
     from app.ble_drivers.govee_h617a import GoveeH617ADriver
@@ -299,8 +324,8 @@ def test_manual_colours_chosen_while_the_strip_was_away_reach_it_when_it_returns
     monkeypatch.setattr(window._ble, "set_manual_zone_colors", lambda zones: not manual_writes.append(zones))
     window.power_button.setChecked(True)
     window._ambient_ui.refresh_status()
-    _click_second_segment(window.ambient_layout_segment)
-    _click_second_segment(window.ambient_zone_source_segment)
+    QTest.keyClick(window.ambient_layout_choice, Qt.Key_Down)
+    QTest.keyClick(window.ambient_zone_source_choice, Qt.Key_Down)
     assert window._ambient_ui.manual_zone_mode()
 
     window._is_connected = False
@@ -335,7 +360,7 @@ def test_the_zone_test_colours_never_become_the_manual_colours(window, monkeypat
     monkeypatch.setattr(window._ble, "set_screen_zones_stream", publish)
     monkeypatch.setattr(window._ble, "restore_screen_zones", lambda _zones: None)
     window._ambient_ui.refresh_status()
-    _click_second_segment(window.ambient_layout_segment)
+    QTest.keyClick(window.ambient_layout_choice, Qt.Key_Down)
     QTest.mouseClick(window.ambient_toggle_button, Qt.LeftButton)
     _pump(app, 4.0, until=lambda: bool(pairs))
     QTest.mouseClick(window.ambient_zone_test_button, Qt.LeftButton)
@@ -345,7 +370,7 @@ def test_the_zone_test_colours_never_become_the_manual_colours(window, monkeypat
     assert pairs[-1] == test_pair
     screen = [pair for pair in pairs if pair != test_pair][-1]
 
-    _click_second_segment(window.ambient_zone_source_segment)
+    QTest.keyClick(window.ambient_zone_source_choice, Qt.Key_Down)
     assert window._ambient_ui.manual_zone_mode()
     assert window._ambient_ui._manual_zone_colors() == screen
     # Kept as they were found, so the next launch starts from the same pair.

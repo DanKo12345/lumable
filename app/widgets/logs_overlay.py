@@ -1,49 +1,23 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QTextEdit, QVBoxLayout, QWidget
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, Qt, Signal
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QHBoxLayout, QLabel, QTextEdit, QVBoxLayout, QWidget
 
-from app.theme import overlay_panel_colors, qcolor_from_token, theme_manager
+from app.theme import theme_manager
 from app.widgets.animation_helpers import play_or_complete
-from app.widgets.liquid_button import LiquidButton
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, dialog_header
 
 
-class _LogsPanel(QFrame):
-    RADIUS = 24.0
-
+class _LogsPanel(StudioPanel):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WA_TranslucentBackground)
         # Min height is kept low so the panel can fit a short window (860×420 at
         # 150%); the log QTextEdit scrolls inside. The owner caps the height to
         # the available window via _fit_to_parent().
         self.setMinimumSize(680, 300)
         self.setMaximumSize(860, 640)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
-
-        fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        panel_top, panel_bottom = overlay_panel_colors()
-        fill.setColorAt(0.0, panel_top)
-        fill.setColorAt(1.0, panel_bottom)
-        painter.fillPath(path, fill)
-
-        shine = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        shine.setColorAt(0.0, QColor(255, 255, 255, 24 if theme_manager.is_dark else 54))
-        shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillPath(path, shine)
-
-        border = qcolor_from_token(theme_manager.palette["surface_border"])
-        border.setAlpha(92 if theme_manager.is_dark else 112)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawPath(path)
 
 
 class LogsOverlay(QWidget):
@@ -76,12 +50,10 @@ class LogsOverlay(QWidget):
 
         title = QLabel(labels["title"], self._panel)
         title.setObjectName("logsOverlayTitle")
-        title.setAlignment(Qt.AlignCenter)
-        panel_layout.addWidget(title)
+        panel_layout.addLayout(dialog_header(title, "logs", self.close_overlay))
 
         subtitle = QLabel(labels["subtitle"], self._panel)
         subtitle.setObjectName("logsOverlaySubtitle")
-        subtitle.setAlignment(Qt.AlignCenter)
         subtitle.setWordWrap(True)
         panel_layout.addWidget(subtitle)
         panel_layout.addSpacing(4)
@@ -95,8 +67,8 @@ class LogsOverlay(QWidget):
 
         button_row = QHBoxLayout()
         button_row.addStretch(1)
-        close_button = LiquidButton(labels["close"], "accent_soft", self._panel)
-        close_button.setFixedSize(100, 38)
+        close_button = StudioAction(labels["close"], role="accent", parent=self._panel)
+        close_button.setMinimumWidth(100)
         close_button.clicked.connect(self.close_overlay)
         button_row.addWidget(close_button, 0, Qt.AlignRight | Qt.AlignVCenter)
         panel_layout.addLayout(button_row)
@@ -194,7 +166,7 @@ class LogsOverlay(QWidget):
             }}
             #logsOverlaySubtitle {{
                 color: {palette["muted"]};
-                font-size: 11px;
+                font-size: 13px;
                 font-weight: 500;
                 background: transparent;
             }}

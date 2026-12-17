@@ -137,19 +137,11 @@ class LocalizationManager:
 
     def profile_name(self, profile: dict[str, Any]) -> str:
         preset_key = str(profile.get("preset_key", "")).strip()
-        if preset_key:
-            return self.t(f"profile.{preset_key}")
-        return str(profile.get("name", "")).strip()
-
-    def profile_key_from_name(self, name: str) -> str:
-        normalized = str(name).strip().casefold()
-        if not normalized:
-            return ""
-        for bundle in self._translations.values():
-            for key, value in bundle.items():
-                if key.startswith("profile.") and str(value).strip().casefold() == normalized:
-                    return key.removeprefix("profile.")
-        return ""
+        name = str(profile.get("name", "")).strip()
+        key = f"profile.{preset_key}"
+        if preset_key and (not name or any(bundle.get(key) == name for bundle in self._translations.values())):
+            return self.t(key)
+        return name
 
     def status_config_event(self, action: str, profile: dict[str, Any] | None = None, *, name: str | None = None) -> str:
         payload = {
@@ -234,9 +226,7 @@ class LocalizationManager:
 
     def _normalize_config_payload(self, payload: dict, remainder: str) -> str | None:
         action = str(payload.get("action", "")).strip().lower()
-        preset_key = str(payload.get("preset_key", "")).strip()
-        raw_name = str(payload.get("name", "")).strip()
-        display_name = self.t(f"profile.{preset_key}") if preset_key else raw_name
+        display_name = self.profile_name(payload)
         if action == "saved":
             return self.t("status.config_saved", name=display_name) + remainder
         if action == "loaded":

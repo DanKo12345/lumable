@@ -555,6 +555,7 @@ def test_diy_library_actions_stay_compact_and_named_at_the_minimum_size(monkeypa
         window.resize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         window.show()
         select_section(window, "effects")
+        window.effects_card.switch("custom")
         app.processEvents()
         window.body_scroll.ensureWidgetVisible(window.diy_card, 0, 16)
         app.processEvents()

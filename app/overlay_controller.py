@@ -6,7 +6,7 @@ from typing import Any
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
-from app.app_info import APP_AUTHOR, APP_CHECKOUT_URL, APP_VERSION
+from app.app_info import APP_AUTHOR, APP_CHECKOUT_URL, APP_VERSION, APP_VERSION_STAGE
 from app.feature_gate import invalidate_pro_cache, is_pro, note_outcome, obtain_receipt
 from app.install_identity import NEW, load_identity, save_identity
 from app.license import activate_license_key, deactivate_license, normalize_license_key
@@ -58,19 +58,6 @@ def _has_licence(settings: dict) -> bool:
     )
 
 
-def _supported_catalog_text(intro: str, experimental: str = "") -> str:
-    """A readable bullet list of the controller families LumaBLE supports, built
-    from the live driver list so it never drifts from what actually works."""
-    lines = [intro] if intro else []
-    for entry in supported_controllers():
-        aliases = entry.get("aliases", "")
-        suffix = f"  ({aliases})" if aliases else ""
-        if entry.get("experimental") and experimental:
-            suffix += f"  — {experimental}"
-        lines.append(f"• {entry['name']}{suffix}")
-    return "\n".join(lines)
-
-
 class OverlayController:
     def __init__(self, host: Any) -> None:
         self._host = host
@@ -79,6 +66,9 @@ class OverlayController:
         self._update_overlay: UpdateOverlay | None = None
 
     def show_update(self, info) -> None:
+        from app.updates.manifest import release_names
+        from app.updates.session import UpdateSession, current_distribution
+
         host = self._host
         if self._update_overlay is not None:
             self._update_overlay.raise_()
@@ -90,17 +80,40 @@ class OverlayController:
             "installed": host._tr("updates.popup_installed"),
             "available": host._tr("updates.popup_available"),
             "current_version": info.current_version,
+            "current_stage": APP_VERSION_STAGE,
+            "beta": host._tr("app.version_stage.beta"),
             "latest_version": info.latest_version,
             "whats_new": host._tr("updates.popup_whats_new"),
+            "source": host._tr("updates.source"),
+            "added": host._tr("updates.added"),
+            "changed": host._tr("updates.changed"),
+            "fixed": host._tr("updates.fixed"),
             "notes": str(getattr(info, "notes", "") or ""),
             "open": host._tr("updates.popup_open"),
             "later": host._tr("updates.popup_later"),
             "skip": host._tr("updates.popup_skip"),
             "close": host._tr("dialog.close"),
         }
+        try:
+            release_names(info.latest_version)
+        except ValueError:
+            kind = None  # The release is displayable but has no in-app package format.
+        else:
+            kind = current_distribution()
+        if kind:
+            for key in ("download", "cancel", "downloading", "restart", "retry", "installing"):
+                labels[key] = host._tr("updates." + key)
+            labels["ready"] = host._tr("updates.ready_" + kind)
+            labels["failed"] = host._tr("updates.transfer_error")
+            labels["manual"] = labels["open"]
+            labels["open"] = labels["download"]
         overlay = UpdateOverlay(labels, info.latest_version, host)
         self._update_overlay = overlay
-        overlay.update_requested.connect(host._update_controller.open_update_page)
+        overlay.manual_requested.connect(host._update_controller.open_releases_page)
+        if kind:
+            UpdateSession(host, overlay, info.latest_version, kind)
+        else:
+            overlay.update_requested.connect(host._update_controller.open_releases_page)
         overlay.skip_requested.connect(host._update_controller.skip_version)
         overlay.closed.connect(lambda: setattr(self, "_update_overlay", None))
         overlay.open()
@@ -117,9 +130,8 @@ class OverlayController:
             "author_title": host._tr("about.author_title"),
             "author_text": f"{APP_AUTHOR}\ngithub.com/DanKo12345",
             "supported_title": host._tr("about.supported_title"),
-            "supported_text": _supported_catalog_text(
-                host._tr("about.supported_intro"), host._tr("device.experimental")
-            ),
+            "supported_text": host._tr("about.supported_intro"),
+            "experimental": host._tr("device.experimental"),
             "privacy_title": host._tr("about.privacy_title"),
             "privacy_text": host._tr("about.privacy_text"),
             "components_title": host._tr("about.components_title"),
@@ -127,7 +139,7 @@ class OverlayController:
             "guide": host._tr("about.show_guide"),
             "ok": host._tr("dialog.ok"),
         }
-        overlay = AboutOverlay(labels, host)
+        overlay = AboutOverlay(labels, host, controllers=supported_controllers())
         self._about_overlay = overlay
         overlay.closed.connect(lambda: setattr(self, "_about_overlay", None))
         overlay.guideRequested.connect(host.show_onboarding)

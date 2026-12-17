@@ -3,8 +3,9 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit
 
+from app.panels.studio_section import StudioSection
 from app.panels.types import PanelHost
-from app.widgets import GlassCard
+from app.widgets.studio_action import StudioAction
 from app.widgets.themed_line_edit import ThemedLineEdit
 
 _LABEL_WIDTH = 110
@@ -27,13 +28,13 @@ def _field_row(host: PanelHost, key: str, field: ThemedLineEdit, *, stretch: boo
     return row, label
 
 
-def build_mqtt_section(host: PanelHost) -> GlassCard:
+def build_mqtt_section(host: PanelHost) -> StudioSection:
     """MQTT: the strip as a Home Assistant light, found by MQTT discovery. A Pro
     feature; off until the person turns it on and names their broker."""
-    host.mqtt_card = host._card(host._tr("mqtt.title"), host._tr("mqtt.subtitle"), icon="network")
+    host.mqtt_card = StudioSection(host._tr("mqtt.title"), host._tr("mqtt.subtitle"), icon="network")
 
     top = _row(host)
-    host.mqtt_enable_button = host._button(host._tr("mqtt.off_button"), "ghost")
+    host.mqtt_enable_button = StudioAction(host._tr("mqtt.off_button"))
     host.mqtt_enable_button.setCheckable(True)
     host.mqtt_enable_button.setMinimumWidth(host._sz(120))
     host.mqtt_status_label = QLabel(host._tr("mqtt.status_off"))
@@ -51,7 +52,7 @@ def build_mqtt_section(host: PanelHost) -> GlassCard:
     host.mqtt_port_field = ThemedLineEdit()
     host.mqtt_port_field.setFixedWidth(host._sz(110))
     row, host.mqtt_port_label = _field_row(host, "mqtt.port", host.mqtt_port_field, stretch=False)
-    host.mqtt_tls_button = host._button(host._tr("mqtt.tls"), "ghost")
+    host.mqtt_tls_button = StudioAction(host._tr("mqtt.tls"))
     host.mqtt_tls_button.setCheckable(True)
     row.addWidget(host.mqtt_tls_button, 0, Qt.AlignVCenter)
     row.addStretch(1)
@@ -65,7 +66,7 @@ def build_mqtt_section(host: PanelHost) -> GlassCard:
     host.mqtt_password_field = ThemedLineEdit()
     host.mqtt_password_field.setEchoMode(QLineEdit.Password)
     row, host.mqtt_password_label = _field_row(host, "mqtt.password", host.mqtt_password_field)
-    host.mqtt_forget_password_button = host._button(host._tr("mqtt.forget_password"), "ghost")
+    host.mqtt_forget_password_button = StudioAction(host._tr("mqtt.forget_password"))
     row.addWidget(host.mqtt_forget_password_button, 0, Qt.AlignVCenter)
     host.mqtt_card.content_layout.addLayout(row)
 

@@ -14,12 +14,13 @@ class UiLocalizationController:
     def apply_texts(self) -> None:
         host = self._host
         host.hero_title.setText(host._tr("hero.title"))
-        host.hero_subtitle.setText(host._tr("hero.subtitle"))
+        host.strip_remote.retranslate()
         host.hero_signature.refresh_text()
         host.hero_signature.set_edition(
             host._tr("app.edition.pro") if is_pro() else host._tr("app.edition.free"),
             host._tr("app.edition.tooltip"),
         )
+        host.settings_panel.relocalize()
         host.about_button.setText(host._tr("settings.about"))
         host.about_button.setToolTip(host._tr("tray.about"))
         for nav_key, nav_button in getattr(host, "_nav_buttons", {}).items():
@@ -72,20 +73,15 @@ class UiLocalizationController:
             host._settings["language"] = host._language
             host._queue_preferences("language")
         self.apply_texts()
-        self.refresh_localized_log_lines()
         host._theme_controller.sync_theme_button()
         host.preview.refresh_text()
         host._log(host._tr("status.languages_reloaded"))
         host._theme_controller.animate_overlay_fade(snapshot, duration=210)
 
-    def refresh_localized_log_lines(self) -> None:
-        self._host._ui_feedback.refresh_logs()
-
     def _apply_device_texts(self) -> None:
         host = self._host
         host.device_card.title_label.setText(host._tr("device.title"))
-        if host.device_card.subtitle_label is not None:
-            host.device_card.subtitle_label.setText(host._tr("device.subtitle"))
+        host.device_combo.setPlaceholderText(host._tr("device.primary_section"))
         host.scan_button.setText(host._tr("device.find"))
         host.device_onboarding_label.setText(host._tr("device.onboarding_hint"))
         host.connect_button.setText(host._tr("device.connect"))
@@ -109,7 +105,8 @@ class UiLocalizationController:
         primary_meta = getattr(host, "device_primary_meta", None)
         if primary_meta is not None and not host._is_connected:
             primary_meta.setText(host._tr("device.primary_empty"))
-        name = str(host._settings.get("last_device_name") or host._settings.get("last_device_address") or "")
+        # A live, unsaved connection can differ from the last trusted strip.
+        name = host.device_status_hint.text() if host._is_connected else ""
         host._ble_events._sync_sidebar_connection_hint(name)
         host._ble_events._sync_last_device_hint(autoconnecting=host._connect_in_progress)
         host.logs_toggle_button.setText(host._tr("device.show_logs"))
@@ -119,10 +116,14 @@ class UiLocalizationController:
 
     def _apply_color_texts(self) -> None:
         host = self._host
-        host.color_card.title_label.setText(host._tr("color.title"))
-        if host.color_card.subtitle_label is not None:
-            host.color_card.subtitle_label.setText(host._tr("color.subtitle"))
-        host.pick_color_button.setText(host._tr("color.pick"))
+        for key in ("color", "scenes", "effects", "ambient", "music", "profiles", "schedule", "automations", "settings"):
+            if host._section_stack.currentWidget() is host._nav_pages[key]:
+                host.studio_title.setText(host._tr("nav.schedule" if key == "schedule" else f"{key}.title"))
+        host.color_wheel.setAccessibleName(host._tr("color.wheel"))
+        host.wheel_title.setText(host._tr("color.wheel"))
+        host.pick_color_button.setAccessibleName(host._tr("color.pick"))
+        host.pick_color_button.setToolTip(host._tr("color.pick"))
+        host.desk_preview.setAccessibleName(host._tr("ambient.layout.manual_preview"))
         host.color_history_label.setText(host._tr("color.recent"))
         host.color_channels_label.setText(host._tr("color.channels"))
         host.color_light_label.setText(host._tr("color.light"))
@@ -136,38 +137,17 @@ class UiLocalizationController:
 
     def _apply_effect_texts(self) -> None:
         host = self._host
-        host.effects_card.title_label.setText(host._tr("effects.title"))
-        if host.effects_card.subtitle_label is not None:
-            host.effects_card.subtitle_label.setText(host._tr("effects.subtitle"))
+        host.effects_card.relocalize()
         host._set_slider_label_text("effects.speed", host._tr("effects.speed"))
 
     def _apply_config_texts(self) -> None:
-        host = self._host
-        host.configs_card.title_label.setText(host._tr("configs.title"))
-        if host.configs_card.subtitle_label is not None:
-            host.configs_card.subtitle_label.setText(host._tr("configs.subtitle"))
-        host.configs_library_label.setText(host._tr("configs.library_title"))
-        host.configs_library_hint.setText(host._tr("configs.library_hint"))
-        host.configs_saved_label.setText(host._tr("configs.saved_title"))
-        host.configs_saved_hint.setText(host._tr("configs.saved_hint"))
-        host.profile_name.setPlaceholderText(host._tr("configs.placeholder"))
-        host.save_profile_button.setText(host._tr("configs.save"))
-        for button, key in (
-            (host.import_profiles_button, "configs.import_tooltip"),
-            (host.export_profiles_button, "configs.export_tooltip"),
-            (host.configs_menu_button, "configs.menu"),
-        ):
-            label = host._tr(key)
-            button.setToolTip(label)
-            button.setAccessibleName(label)
-        host.reset_profiles_action.setText(host._tr("configs.menu_reset"))
+        self._host.configs_card.relocalize()
 
     def _apply_schedule_texts(self) -> None:
         host = self._host
-        host.schedule_card.title_label.setText(host._tr("schedule.title"))
-        if host.schedule_card.subtitle_label is not None:
-            host.schedule_card.subtitle_label.setText(host._tr("schedule.subtitle"))
-        host.schedule_runtime_note.setText(host._tr("schedule.runtime_note"))
+        host.schedule_hours_label.setText(host._tr("schedule.hours"))
+        host.schedule_toggle_button.setAccessibleName(host._tr("schedule.title"))
+        host.schedule_startup_button.setAccessibleName(host._tr("schedule.row_startup"))
         host.schedule_toggle_button.setToolTip(host._tr("schedule.toggle_hint"))
         host.schedule_startup_button.setToolTip(host._tr("schedule.startup_hint"))
         host.schedule_master_label.setText(host._tr("schedule.row_master"))
@@ -192,17 +172,19 @@ class UiLocalizationController:
         host.schedule_off_time.set_picker_labels(**time_picker_labels)
         host._schedule_ctrl.sync_controls()
         if getattr(host, "timers_card", None) is not None:
-            host.timers_card.title_label.setText(host._tr("timers.title"))
-            if host.timers_card.subtitle_label is not None:
-                host.timers_card.subtitle_label.setText(host._tr("timers.subtitle"))
             host.timer_sleep_label.setText(host._tr("timers.sleep"))
-            host.timer_sleep_after.setText(host._tr("timers.sleep_after"))
+            host.timer_sleep_unit.setText(host._tr("timers.minutes_short"))
             # The pills paint only a number, so their accessible name carries the
             # purpose — it has to follow the language like the visible labels do.
             host.timer_sleep_pill.set_purpose(host._tr("timers.sleep_after"))
             host.timer_sunrise_pill.set_purpose(host._tr("timers.sunrise"))
             host.timer_sunrise_label.setText(host._tr("timers.sunrise"))
-            host.timer_sunrise_at.setText(host._tr("timers.sunrise_at"))
+            host.timer_sunrise_duration.setText(host._tr("timers.duration"))
+            host.timer_sunrise_color_label.setText(host._tr("color.title"))
+            host.timer_sunrise_button.setAccessibleName(host._tr("timers.sunrise"))
+            host.timer_sunrise_button.setToolTip(host._tr("timers.subtitle"))
+            host.timer_sunrise_swatch.setToolTip(host._tr("timers.pick_color"))
+            host.timer_sunrise_swatch.setAccessibleName(host._tr("timers.pick_color"))
             host.timer_sunrise_time.set_picker_title(host._tr("timers.sunrise"))
             host.timer_sunrise_time.set_picker_labels(
                 hours=host._tr("time_picker.hours"),
@@ -227,19 +209,16 @@ class UiLocalizationController:
         host = self._host
         if getattr(host, "automations_card", None) is None:
             return
-        host.automations_card.title_label.setText(host._tr("automations.title"))
-        if host.automations_card.subtitle_label is not None:
-            host.automations_card.subtitle_label.setText(host._tr("automations.subtitle"))
+        host.automations_tabs.set_labels({
+            "rules": host._tr("automations.rules_title"),
+            "journal": host._tr("automations.journal_title"),
+        })
         host.automations_master_label.setText(host._tr("automations.row_master"))
-        host.automations_pause_label.setText(host._tr("automations.row_pause"))
-        host.automations_rules_card.title_label.setText(host._tr("automations.rules_title"))
-        if host.automations_rules_card.subtitle_label is not None:
-            host.automations_rules_card.subtitle_label.setText(host._tr("automations.rules_subtitle"))
+        host.automations_toggle_button.setAccessibleName(host._tr("automations.row_master"))
+        host.automations_legacy_button.setAccessibleName(host._tr("app_triggers.title"))
+        host.automations_legacy_button.setToolTip(host._tr("app_triggers.title"))
         host.automations_empty_hint.setText(host._tr("automations.empty_hint"))
-        host.automations_add_button.setText(host._tr("automations.add_rule"))
-        host.automations_journal_card.title_label.setText(host._tr("automations.journal_title"))
-        if host.automations_journal_card.subtitle_label is not None:
-            host.automations_journal_card.subtitle_label.setText(host._tr("automations.journal_subtitle"))
+        host.automations_add_button.setText(host._tr("automations.editor_new"))
         host.automations_journal_empty.setText(host._tr("automations.journal_empty"))
         host.automations_bridge_card.title_label.setText(host._tr("automations.bridge_title"))
         # Every row's text is generated from its rule, and the pause row's from the
@@ -284,9 +263,6 @@ class UiLocalizationController:
 
     def _apply_ambient_texts(self) -> None:
         host = self._host
-        host.ambient_card.title_label.setText(host._tr("ambient.title"))
-        if host.ambient_card.subtitle_label is not None:
-            host.ambient_card.subtitle_label.setText(host._tr("ambient.subtitle"))
         host._set_slider_label_text("ambient.intensity", host._tr("ambient.intensity"))
         host._set_slider_label_text("ambient.smoothness", host._tr("ambient.smoothness"))
         if getattr(host, "ambient_preview_label", None) is not None:
@@ -345,19 +321,21 @@ class UiLocalizationController:
 
     def _apply_music_texts(self) -> None:
         host = self._host
-        host.music_card.title_label.setText(host._tr("music.title"))
-        if host.music_card.subtitle_label is not None:
-            host.music_card.subtitle_label.setText(host._tr("music.subtitle"))
+        host.music_output_label.setText(host._tr("music.output_color"))
+        host.music_profiles.set_labels({key: host._tr(f"music.profile.{key}") for key in ("soft", "balance", "pulse")})
+        host.music_profiles.set_descriptions(host._tr)
+        host.music_profiles.setAccessibleName(host._tr("ambient.profile_title"))
+        host.music_fine_tune.setText(host._tr("ambient.fine_tune"))
         host._set_slider_label_text("music.speed", host._tr("music.speed"))
         host._set_slider_label_text("music.beat", host._tr("music.beat"))
         host._set_slider_label_text(
             "music.sensitivity", host._tr("music.sensitivity")
         )
         host._set_slider_label_text("music.gate", host._tr("music.gate"))
-        host.music_mode_label.setText(host._tr("music.mode_title"))
-        host.music_source_label.setText(host._tr("music.source_title"))
-        host.music_reaction_label.setText(host._tr("music.reaction_title"))
-        host.music_colors_label.setText(host._tr("music.colors_title"))
+        host.music_reaction_label.setText(host._tr("ambient.profile_title"))
+        host.music_bands_row.setAccessibleName(host._tr("music.colors_title"))
+        host.music_source_segment.setAccessibleName(host._tr("music.source_title"))
+        host.music_source_combo.setAccessibleName(host._tr("music.device_title"))
         source_segment = getattr(host, "music_source_segment", None)
         is_mic = getattr(host._music_ui, "_source", "system") == "mic"
         if source_segment is not None:
@@ -381,23 +359,19 @@ class UiLocalizationController:
                 host._tr("music.listening" if running else "music.status_off")
             )
         host._music_ui.retranslate()
-        host.music_source_description.setText(
-            host._tr("music.source_mic_desc" if is_mic else "music.source_system_desc")
-        )
+        host._music_ui._refresh_source_description()
         captions = getattr(host, "music_band_captions", {})
         for band, label_key in (("bass", "music.band_bass"), ("mid", "music.band_mid"), ("treble", "music.band_treble")):
             caption = captions.get(band)
             if caption is not None:
                 caption.setText(host._tr(label_key))
+                caption.parentWidget().setAccessibleName(host._tr(label_key))
         host._music_ui.refresh_lock()
 
     def _apply_software_fx_texts(self) -> None:
         from app.software_effects import EFFECT_KEYS
 
         host = self._host
-        host.software_fx_card.title_label.setText(host._tr("software_fx.title"))
-        if host.software_fx_card.subtitle_label is not None:
-            host.software_fx_card.subtitle_label.setText(host._tr("software_fx.subtitle"))
         host._set_slider_label_text("software_fx.speed", host._tr("software_fx.speed"))
         running = host._software_fx_ui.is_running()
         host.software_fx_toggle.setText(host._tr("software_fx.toggle_on" if running else "software_fx.toggle_off"))
@@ -411,9 +385,7 @@ class UiLocalizationController:
         combo.setCurrentIndex(index if index >= 0 else 0)
         combo.blockSignals(False)
         if getattr(host, "diy_card", None) is not None:
-            host.diy_card.title_label.setText(host._tr("diy.title"))
-            if host.diy_card.subtitle_label is not None:
-                host.diy_card.subtitle_label.setText(host._tr("diy.subtitle"))
+            host.diy_title.setText(host._tr("diy.title"))
             host.diy_lock_label.setText(host._tr("common.pro_badge"))
             host.diy_lock_label.setToolTip(host._tr("diy.pro_locked"))
             host._diy_ui.relocalize()
@@ -422,13 +394,8 @@ class UiLocalizationController:
         host = self._host
         if getattr(host, "scenes_card", None) is None:
             return
-        host.scenes_card.title_label.setText(host._tr("scenes.title"))
-        if host.scenes_card.subtitle_label is not None:
-            host.scenes_card.subtitle_label.setText(host._tr("scenes.subtitle"))
-        if getattr(host, "groups_card", None) is not None:
-            host.groups_card.title_label.setText(host._tr("groups.title"))
-            if host.groups_card.subtitle_label is not None:
-                host.groups_card.subtitle_label.setText(host._tr("groups.subtitle"))
+        host.groups_toggle.setText(host._tr("groups.title"))
+        host.groups_toggle.setToolTip(host._tr("groups.subtitle"))
         host._scene_ui.relocalize()
 
     def _apply_local_api_texts(self) -> None:

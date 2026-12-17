@@ -5,7 +5,7 @@ Run from the project root::
 
     python tools/measure_mode_row.py
 
-The row carries a title, a status line, the mode control and the power button,
+The row carries mode tabs, a status line and the sync button,
 and the translations differ in length by a lot. Whether it fits is a question
 about font metrics, and the test suite runs under ``offscreen``, where those
 metrics do not match what a person sees — the same reason screenshots are taken
@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 os.environ["LUMABLE_NO_STARTUP_SERVICES"] = "1"
 
 LANGUAGES = ("en", "ru", "es", "zh")
-SIZES = ((860, 420), (1000, 700))
+SIZES = ((860, 420), (1000, 700), (1320, 860))
 
 # The three words the start/stop button can carry. Preview added the longest of
 # them, and the button cannot grow: the row has six pixels of slack in Spanish
@@ -98,7 +98,7 @@ def main() -> int:
                 for _ in range(8):
                     app.processEvents()
                 card = window.ambient_card
-                label = window.ambient_mode_title_label
+                label = window.ambient_status_label
                 # How much the collapsed panel costs, and how much it costs
                 # open. Measured on a shown window, because a hidden one never
                 # recomputes its layout and would report the two as equal.
@@ -164,15 +164,13 @@ def main() -> int:
                         "toggle_needs": toggle_needs,
                         "row_needs": row.minimumSizeHint().width(),
                         "row_has": row.width(),
-                        "identity_right": label.parentWidget().mapTo(
-                            row, label.parentWidget().rect().topRight()
+                        "tabs_right": window.fusion_mode_controls.mapTo(
+                            row, window.fusion_mode_controls.rect().topRight()
                         ).x(),
-                        "controls_left": window.fusion_mode_controls.mapTo(
-                            row, window.fusion_mode_controls.rect().topLeft()
-                        ).x(),
-                        "title": label.text(),
-                        "title_needs": label.fontMetrics().horizontalAdvance(label.text()),
-                        "title_has": label.width(),
+                        "toggle_left": button.mapTo(row, button.rect().topLeft()).x(),
+                        "status": label.text(),
+                        "status_needs": label.heightForWidth(label.width()),
+                        "status_has": label.height(),
                         "segment_labels": [
                             window.fusion_mode_segment._labels[key]
                             for key in ("screen", "screen_music")
@@ -186,6 +184,8 @@ def main() -> int:
                         "segment_right": window.fusion_mode_segment.mapTo(
                             card, window.fusion_mode_segment.rect().topRight()
                         ).x(),
+                        "segment_width": window.fusion_mode_segment.width(),
+                        "segment_needs": window.fusion_mode_segment.minimumSizeHint().width(),
                         "button_right": window.ambient_toggle_button.mapTo(
                             card, window.ambient_toggle_button.rect().topRight()
                         ).x(),

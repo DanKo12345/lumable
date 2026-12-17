@@ -79,8 +79,12 @@ class DiagnosticsController:
 
     def refresh_view(self) -> None:
         host = self._host
-        if host.diagnostics_output is not None and host._ui_feedback is not None:
-            host.diagnostics_output.setPlainText(self.text())
+        output = host.diagnostics_output
+        if output is not None and host._ui_feedback is not None:
+            bar = output.verticalScrollBar()
+            position = bar.value()
+            output.setPlainText(self.text())
+            bar.setValue(position)
 
     def copy_report(self) -> None:
         host = self._host
@@ -149,6 +153,8 @@ class DiagnosticsController:
             if not host._ble_events.start_scan(auto_connect=False):
                 self._save_after_scan = False
                 return
+            if hasattr(host, "settings_panel"):
+                host.settings_panel.open_detail("devices")
             scroll = getattr(host, "body_scroll", None)
             card = getattr(host, "device_card", None)
             if scroll is not None and card is not None:

@@ -25,7 +25,8 @@ from app.scan_ranking import GROUP_SUPPORTED, GROUP_TRUSTED, GROUP_UNKNOWN, grou
 from app.signal_quality import measure
 from app.storage import save_settings
 from app.types import BleEventHost
-from app.widgets import LiquidButton, ProfileConfirmOverlay, ProfileRenameOverlay
+from app.widgets import ProfileConfirmOverlay, ProfileRenameOverlay
+from app.widgets.studio_action import StudioAction
 
 # Widening gaps for re-reaching a remembered strip that was switched off.
 # Bounded: after the last one it stays saved and joins on the next connect.
@@ -148,9 +149,7 @@ class BleEventHandler:
     def _restore_saved_extras(self, primary_address: str) -> None:
         """Bring remembered extras back up after the primary connected.
 
-        Runs on every successful primary connect, not just at startup: a
-        reconnect tears every extra link down, so restoring only once would
-        quietly leave the user with a single strip after the first dropout.
+        Healthy extras survive a reconnect. Only seek the ones still missing.
         """
         host = self._host
         saved = self._saved_extras()
@@ -163,13 +162,21 @@ class BleEventHandler:
                 continue
             self._cancel_restore(address)  # a fresh primary link restarts the schedule
             host._ble.restore_mirror_device(address)
-            self._schedule_restore(address, 1)
+            self._schedule_restore(address, 0)
         # Render the remembered strips right away: on a cold start with an
         # unavailable one nothing else would emit mirrors_changed, so the row
         # would never appear.
         self.refresh_mirror_list(host._ble.mirror_addresses())
 
     # ── bounded retry for a remembered strip that is not up yet ───────
+    def on_mirror_lost(self, address: str) -> None:
+        key = normalize_address(address)
+        host = self._host
+        if not host._is_connected or key in self._restore_timers or key not in self._saved_extras():
+            return
+        if key not in {normalize_address(a) for a in host._ble.mirror_addresses()}:
+            self._schedule_restore(key, 0)
+
     def _schedule_restore(self, address: str, attempt: int) -> None:
         """Queue the next attempt for one strip, with a widening gap.
 
@@ -185,13 +192,13 @@ class BleEventHandler:
         timer = QTimer(host if isinstance(host, QObject) else None)
         timer.setSingleShot(True)
         timer.setInterval(RESTORE_BACKOFF_SECONDS[attempt] * 1000)
-        timer.timeout.connect(lambda a=address, n=attempt: self._retry_restore(a, n))
+        timer.timeout.connect(lambda: self._retry_restore(address, attempt))
         self._restore_timers[address] = timer
         timer.start()
 
     def _retry_restore(self, address: str, attempt: int) -> None:
         host = self._host
-        self._restore_timers.pop(address, None)
+        self._cancel_restore(address)
         if address not in self._saved_extras():
             return  # removed while waiting
         if not getattr(host, "_is_connected", False):
@@ -205,11 +212,11 @@ class BleEventHandler:
         timer = self._restore_timers.pop(str(address).strip().upper(), None)
         if timer is not None:
             timer.stop()
+            timer.deleteLater()
 
     def _cancel_all_restores(self) -> None:
-        for timer in list(self._restore_timers.values()):
-            timer.stop()
-        self._restore_timers.clear()
+        for address in tuple(self._restore_timers):
+            self._cancel_restore(address)
 
     def _device_names(self) -> dict[str, str]:
         names = self._host._settings.get("device_names") if isinstance(self._host._settings, dict) else {}
@@ -815,6 +822,8 @@ class BleEventHandler:
         host = self._host
         was_connected = host._is_connected
         host._is_connected = connected
+        if connected != was_connected and getattr(host, "_scene_ui", None) is not None:
+            host._scene_ui.note_manual_light_change()
         host._connect_in_progress = False
         # The strip just went away: stop any running stream so it doesn't keep
         # writing to a dead connection (and so nothing auto-resumes on reconnect).
@@ -885,10 +894,12 @@ class BleEventHandler:
         if hint is None:
             return
         text = str(name).strip() if host._is_connected else host._tr("device.preview_hint")
-        hint.setText(text)
+        hint.setText(text if host._is_connected else host._tr("device.find_strip"))
+        if hasattr(host, "settings_panel"):
+            host.settings_panel.sync_device()
         card = getattr(host, "device_status_card", None)
         if card is not None:
-            tooltip = host._tr("device.title") if host._is_connected else f"{host._tr('device.find_strip')}\n{text}"
+            tooltip = f"{host._tr('device.title' if host._is_connected else 'device.find_strip')}\n{text}"
             card.setToolTip(tooltip)
         wanted = bool(text) if host._is_connected else True
         apply_hint = getattr(host, "_set_status_hint_visible", None)
@@ -1011,11 +1022,18 @@ class BleEventHandler:
     def log(self, message: str) -> None:
         self._host._ui_feedback.log(message)
 
+    def primary_for_mirrors(self) -> str:
+        # A newly connected strip may not be trusted/saved yet.
+        host = self._host
+        current = getattr(host._ble, "primary_address", None)
+        live = current() if callable(current) else ""
+        return normalize_address(live or host._settings.get("last_device_address", ""))
+
     def add_selected_as_mirror(self, *, from_scan: bool = False) -> None:
         host = self._host
         if not host._is_connected:
             return
-        primary = str(host._settings.get("last_device_address", "")).strip().upper()
+        primary = self.primary_for_mirrors()
         mirrors = {str(item).strip().upper() for item in host._ble.mirror_addresses()}
 
         def is_candidate(device: dict[str, Any]) -> bool:
@@ -1060,7 +1078,7 @@ class BleEventHandler:
 
     def _has_mirror_candidate(self) -> bool:
         host = self._host
-        primary = str(host._settings.get("last_device_address", "")).strip().upper()
+        primary = self.primary_for_mirrors()
         mirrors = {str(item).strip().upper() for item in host._ble.mirror_addresses()}
         for device in host._devices:
             address = str(device.get("address", "")).strip().upper()
@@ -1092,7 +1110,7 @@ class BleEventHandler:
         # put the connected primary back instead of leaving the field empty or
         # pointing at a strip that is already listed below.
         if not self._has_mirror_candidate():
-            primary = str(host._settings.get("last_device_address", "")).strip()
+            primary = self.primary_for_mirrors()
             self._select_primary_in_combo(
                 primary,
                 self._device_name_for_address(primary) or primary,
@@ -1105,6 +1123,8 @@ class BleEventHandler:
         # "live first, then the remembered ones that aren't up right now".
         self._remember_extras(addresses)
         live = {item.strip().upper() for item in addresses}
+        if hasattr(host, "strip_remote"):
+            host.strip_remote.set_extras(len(live))
         # Granted only once the strip is really there. A press that ended in an
         # error adds nothing, and the silent restore of a saved extra adds
         # nothing either — that one was already chosen, on the day it was added.
@@ -1115,7 +1135,7 @@ class BleEventHandler:
                 host._queue_preferences("trusted_device_addresses")
         for address in live:
             self._cancel_restore(address)  # it is up; stop the retry schedule
-        primary = str(host._settings.get("last_device_address", "")).strip().upper()
+        primary = self.primary_for_mirrors()
         if getattr(host, "_is_connected", False) and primary:
             self._select_primary_in_combo(
                 primary,
@@ -1128,20 +1148,10 @@ class BleEventHandler:
         layout = getattr(host, "mirror_list_layout", None)
         if container is None or layout is None:
             return
-        # The rows own buttons created through host._button(), which registers
-        # them for theme refreshes. Drop them from that registry before
-        # deleting, or the next theme switch calls update() on dead C++ objects.
-        buttons_registry = getattr(host, "_buttons", None)
         while layout.count():
-            item = layout.takeAt(0)
-            widget = item.widget()
-            if widget is None:
-                continue
-            if buttons_registry is not None:
-                for button in widget.findChildren(LiquidButton):
-                    if button in buttons_registry:
-                        buttons_registry.remove(button)
-            widget.deleteLater()
+            widget = layout.takeAt(0).widget()
+            if widget is not None:
+                widget.deleteLater()
         for address, connected in rows:
             advertised = ""
             for device in host._devices:
@@ -1176,12 +1186,12 @@ class BleEventHandler:
             row_layout.addWidget(address_label)
             # Swap roles with the main strip — both links stay up. Only makes
             # sense for a strip that is actually connected.
-            promote = host._button(host._tr("device.make_primary"), "ghost")
+            promote = StudioAction(host._tr("device.make_primary"), "arrow-right-left")
             promote.setEnabled(connected)
             promote.clicked.connect(lambda _checked=False, a=address, n=name: self.promote_device(a, n))
-            rename = host._button(host._tr("device.rename"), "ghost")
+            rename = StudioAction(host._tr("device.rename"), "pencil")
             rename.clicked.connect(lambda _checked=False, a=address: self.rename_device(a))
-            remove = host._button(host._tr("device.mirror_remove"), "ghost")
+            remove = StudioAction(host._tr("device.mirror_remove"), "trash-2")
             remove.clicked.connect(lambda _checked=False, a=address: self._remove_extra(a))
             actions = QHBoxLayout()
             actions.addStretch(1)
@@ -1195,3 +1205,5 @@ class BleEventHandler:
         empty_label = getattr(host, "mirror_empty_label", None)
         if empty_label is not None:
             empty_label.setVisible(not rows)
+        if hasattr(host, "device_card"):
+            host.device_card.sync_picker()

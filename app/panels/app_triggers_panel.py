@@ -4,12 +4,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from app.panels.list_rows import BTN_H, BTN_W, divider, list_container, list_row, plain_row
+from app.panels.studio_section import StudioSection
 from app.panels.types import PanelHost
-from app.widgets import GlassCard, StaticPopupComboBox
+from app.widgets.settings_studio import SettingsCombo
+from app.widgets.studio_action import StudioAction
 
 
-def build_app_triggers_section(host: PanelHost) -> GlassCard:
-    host.app_triggers_card = host._card(
+def build_app_triggers_section(host: PanelHost) -> StudioSection:
+    host.app_triggers_card = StudioSection(
         host._tr("app_triggers.title"), host._tr("app_triggers.subtitle"), icon="app-window"
     )
 
@@ -17,7 +19,7 @@ def build_app_triggers_section(host: PanelHost) -> GlassCard:
     master_row, master_controls, _, _, _ = list_row(
         host, "app-window", "#78a7ff", host._tr("app_triggers.title"), with_status=False
     )
-    host.app_triggers_toggle_button = host._button(host._tr("app_triggers.toggle_off"), "ghost")
+    host.app_triggers_toggle_button = StudioAction(host._tr("app_triggers.toggle_off"))
     host.app_triggers_toggle_button.setCheckable(True)
     host.app_triggers_toggle_button.setFixedSize(host._sz(BTN_W), host._sz(BTN_H))
     master_controls.addWidget(host.app_triggers_toggle_button, 0, Qt.AlignVCenter)
@@ -27,7 +29,7 @@ def build_app_triggers_section(host: PanelHost) -> GlassCard:
     default_row, default_controls, host.app_triggers_default_label = plain_row(
         host, host._tr("app_triggers.default_label")
     )
-    host.app_triggers_default_combo = StaticPopupComboBox(lambda: host._theme_tokens, lambda: host._is_dark)
+    host.app_triggers_default_combo = SettingsCombo(host, stretch=True)
     host.app_triggers_default_combo.setFixedHeight(host._control_height)
     host.app_triggers_default_combo.setFixedWidth(host._sz(220))
     default_controls.addWidget(host.app_triggers_default_combo, 0, Qt.AlignVCenter)
@@ -62,11 +64,16 @@ def build_app_triggers_section(host: PanelHost) -> GlassCard:
     host.app_triggers_rules_layout.setContentsMargins(0, 0, 0, 0)
     host.app_triggers_rules_layout.setSpacing(host._sz(6))
     rules_layout.addWidget(host.app_triggers_rules_container)
-    host.app_triggers_add_button = host._button(host._tr("app_triggers.add_rule"), "accent_soft")
+    host.app_triggers_add_button = StudioAction(host._tr("app_triggers.add_rule"), "plus", role="accent_soft")
     add_row = QHBoxLayout()
     add_row.addStretch(1)
     add_row.addWidget(host.app_triggers_add_button)
     rules_layout.addLayout(add_row)
     controls.addWidget(rules_surface)
     host.app_triggers_card.content_layout.addWidget(host.app_triggers_controls)
+    # Existing users with active legacy rules must still see them on entry.
+    legacy = host.automations_legacy_button
+    legacy.setChecked(bool(host._settings.get("app_triggers", {}).get("enabled")))
+    host.app_triggers_card.setVisible(legacy.isChecked())
+    legacy.toggled.connect(host.app_triggers_card.setVisible)
     return host.app_triggers_card

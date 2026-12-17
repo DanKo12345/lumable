@@ -96,6 +96,22 @@ def _arrange(ble, *, primary: bool, mirrors: int, mirror_writes: bool) -> None:
     ble._write_attempt = write_attempt
 
 
+def test_scene_dimming_scales_the_mirrors_own_colour(controller) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from app.ble_drivers.triones import TrionesDriver
+
+    _arrange(controller, primary=False, mirrors=1, mirror_writes=True)
+    mirror, = controller._targeted_mirrors({})
+    mirror.driver = TrionesDriver()
+    controller._last_red, controller._last_green, controller._last_blue = 240, 0, 0
+    controller._mirror_write_payloads = AsyncMock(return_value=True)
+    asyncio.run(controller._set_brightness_for_addresses(50, ["MIRROR"], fallback_rgb=(0, 0, 240)))
+    controller._mirror_write_payloads.assert_awaited_once_with(mirror, TrionesDriver().color_payloads(0, 0, 120))
+    assert controller._last_red == 240 and controller._last_blue == 0
+
+
 def test_a_primary_write_succeeds_and_updates_the_cache(controller) -> None:
     results = _results(controller)
     _arrange(controller, primary=True, mirrors=0, mirror_writes=True)

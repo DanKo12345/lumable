@@ -5,6 +5,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QPropertyAnimation,
     Qt,
+    Signal,
 )
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -22,6 +23,7 @@ from app.widgets.animation_helpers import play_or_complete
 
 
 class AccentPreview(QFrame):
+    light_changed = Signal(QColor, int)
     FULL_HEIGHT = 132
     COMPACT_HEIGHT = 64
     _FULL_MARGINS = (24, 20, 24, 22)
@@ -124,10 +126,12 @@ class AccentPreview(QFrame):
 
     def set_color(self, color: QColor):
         self._color = color
+        self.light_changed.emit(color, self._brightness)
         self._refresh()
 
     def set_brightness(self, value: int):
         self._brightness = max(0, min(100, int(value)))
+        self.light_changed.emit(self._color, self._brightness)
         self._refresh()
 
     def set_theme(self, theme: str):

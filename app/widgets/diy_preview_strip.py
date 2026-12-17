@@ -56,6 +56,7 @@ class DiyPreviewStrip(QWidget):
             self._effect is not None
             and total_duration_ms(self._effect) > 0
             and self.isVisible()
+            and not self.window().isMinimized()
         )
         if animatable and not self._timer.isActive():
             self._raw_ms = 0.0

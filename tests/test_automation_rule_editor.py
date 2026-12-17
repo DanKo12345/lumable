@@ -19,7 +19,7 @@ pytest.importorskip("PySide6")
 # stand-in that screen's own tests use — see tests/automation_screen.py. The
 # ``screen`` fixture itself comes from conftest.
 from automation_screen import make_rule
-from PySide6.QtCore import QAbstractAnimation, Qt
+from PySide6.QtCore import QAbstractAnimation, QPoint, Qt
 from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -153,6 +153,7 @@ def test_editing_a_rule_loads_it(screen) -> None:
     _pump()
     editor = _editor(host)
 
+    assert controller._rows[0].edit.tone.getRgb()[:3] == (1, 2, 3)
     assert editor.name_input.text() == "Coding"
     assert editor.app_input.text() == "code.exe"
     assert editor.form()["action"] == CHOICE_SCENE
@@ -161,10 +162,7 @@ def test_editing_a_rule_loads_it(screen) -> None:
 
 
 def _edit_button(controller, index: int):
-    from app.widgets import LiquidButton
-
-    # Edit comes before the on/off toggle in the row, which is the reading order.
-    return controller._rows[index].findChildren(LiquidButton)[0]
+    return controller._rows[index].edit
 
 
 # ── what the form shows ───────────────────────────────────────────────
@@ -726,3 +724,55 @@ def test_the_day_chips_can_be_toggled_with_the_keyboard(screen) -> None:
 
     assert chip.isChecked() is False
     assert 2 not in editor.form()["days"]
+
+
+@pytest.mark.parametrize("target", ["wave", "pencil", "enter", "space"])
+def test_card_edits_a_disabled_rule_without_enabling_it(screen, target):
+    host, controller = screen
+    host._automations.stored_rules = [make_rule(id="dim", name="Break", enabled=False)]
+    controller.sync_controls()
+    host.resize(1000, 660)
+    host.show()
+    _pump()
+    card = controller._rows[0]
+    edit = card.edit
+    assert edit.size() == card.size()
+    assert not card.toggle.isChecked()
+    if target in ("enter", "space"):
+        edit.setFocus(Qt.TabFocusReason)
+        QTest.keyClick(edit, Qt.Key_Return if target == "enter" else Qt.Key_Space)
+    else:
+        pos = QPoint(edit.width() - 83, 29) if target == "pencil" else edit.rect().center()
+        assert card.childAt(pos) is edit
+        QTest.mouseClick(edit, Qt.LeftButton, pos=pos)
+    _pump()
+    assert _editor(host).name_input.text() == "Break"
+    assert not host._automations.rules()[0].enabled
+    assert not any(c[0] == "set_rule_enabled" for c in host._automations.calls)
+
+
+def test_card_switch_does_not_open_the_editor(screen):
+    host, controller = screen
+    host._automations.stored_rules = [make_rule(id="evening")]
+    controller.sync_controls()
+    host.show()
+    _pump()
+    card = controller._rows[0]
+    assert card.childAt(card.toggle.geometry().center()) is card.toggle
+    QTest.mouseClick(card.toggle, Qt.LeftButton)
+    _pump()
+    assert not controller._rows[0].toggle.isChecked()
+    assert controller._editor is None
+
+
+def test_new_rule_from_history_returns_to_gallery(screen):
+    host, _controller = screen
+    QTest.keyClick(host.automations_tabs, Qt.Key_Right)
+    assert not host.automations_journal_card.isHidden()
+    assert host.automations_rules_card.isHidden()
+    host.automations_add_button.click()
+    _pump()
+    assert host.automations_tabs.current_key() == "rules"
+    assert not host.automations_rules_card.isHidden()
+    assert host.automations_journal_card.isHidden()
+    assert _editor(host).name_input.text() == ""

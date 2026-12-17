@@ -77,12 +77,12 @@ def test_author_signature_mark_uses_shared_signature() -> None:
     assert mark.sizeHint().width() >= 40
     assert mark.sizeHint().height() >= 28
     assert mark.layout().contentsMargins().left() == 0
-    assert mark.layout().contentsMargins().top() == 3
-    assert mark.edition_label.alignment() & Qt.AlignTop
+    assert mark.layout().contentsMargins().top() == 0
+    assert mark.edition_label.alignment() == Qt.AlignCenter
     app.processEvents()
 
 
-def test_brand_edition_is_a_raised_status_with_a_five_pixel_gap() -> None:
+def test_brand_edition_is_centered_at_the_end_of_the_row() -> None:
     app = QApplication.instance() or QApplication([])
 
     class Host:
@@ -98,11 +98,14 @@ def test_brand_edition_is_a_raised_status_with_a_five_pixel_gap() -> None:
 
     host = Host()
     brand = build_brand(host)
-    top = brand.layout().itemAt(0).layout()
+    top = brand.layout()
 
-    assert top.spacing() == 5
-    assert top.itemAt(0).alignment() & Qt.AlignBottom
-    assert top.itemAt(1).alignment() & Qt.AlignTop
+    title = top.indexOf(host.hero_title)
+    badge = top.indexOf(host.hero_signature)
+    assert title >= 0 and badge == top.count() - 1
+    assert top.itemAt(title + 1).spacerItem() is not None
+    assert top.itemAt(title).alignment() & Qt.AlignVCenter
+    assert top.itemAt(badge).alignment() & Qt.AlignVCenter
     app.processEvents()
 
 

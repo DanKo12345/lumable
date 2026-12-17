@@ -1,6 +1,6 @@
 """The mode row has to fit, in every language and in a small window.
 
-The row carries a title, a status line, a two-option control and a button. It is
+The row carries two mode tabs, a status line and a button. It is
 the densest row on the card, the translations differ in length by a lot, and a
 row that overflows does not fail loudly — it elides a word or pushes the button
 past the edge.
@@ -98,20 +98,20 @@ def test_the_row_fits_in_every_language_and_a_small_window(measurements) -> None
     being intact. The real failure is the two columns crossing each other.
     """
     overlaps = [
-        f"{row['language']} at {row['size']}: text ends at {row['identity_right']}px, "
-        f"controls start at {row['controls_left']}px"
+        f"{row['language']} at {row['size']}: tabs end at {row['tabs_right']}px, "
+        f"toggle starts at {row['toggle_left']}px"
         for row in measurements
-        if row["identity_right"] > row["controls_left"]
+        if row["tabs_right"] > row["toggle_left"]
     ]
     assert not overlaps, "; ".join(overlaps)
 
 
-def test_no_title_is_clipped(measurements) -> None:
+def test_no_status_is_clipped(measurements) -> None:
     clipped = [
-        f"{row['language']} at {row['size']}: \"{row['title']}\" needs "
-        f"{row['title_needs']}px in {row['title_has']}px"
+        f"{row['language']} at {row['size']}: \"{row['status']}\" needs "
+        f"{row['status_needs']}px in {row['status_has']}px"
         for row in measurements
-        if row["title_needs"] > row["title_has"]
+        if row["status_needs"] > row["status_has"]
     ]
     assert not clipped, "; ".join(clipped)
 
@@ -126,14 +126,19 @@ def test_the_mode_control_and_the_button_stay_inside_the_card(measurements) -> N
     assert not outside, "; ".join(outside)
 
 
+def test_mode_segments_keep_room_for_their_selected_labels(measurements) -> None:
+    for row in measurements:
+        assert row["segment_width"] >= row["segment_needs"], (row["language"], row["size"])
+
+
 def test_everything_in_the_row_really_is_translated(measurements) -> None:
     """One widget serves every language, so a missing retranslation shows up as
     identical text and nothing else — no error, no warning, just English in a
     Spanish window. The mode control needs its own check: it is a separate
-    widget from the row title and is retranslated by a separate line.
+    widget from the row status and is retranslated by a separate line.
     """
-    titles = {row["language"]: row["title"] for row in measurements}
-    assert len(set(titles.values())) == len(titles), f"a language was not applied: {titles}"
+    statuses = {row["language"]: row["status"] for row in measurements}
+    assert len(set(statuses.values())) == len(statuses), f"a language was not applied: {statuses}"
 
     labels = {row["language"]: tuple(row["segment_labels"]) for row in measurements}
     assert len(set(labels.values())) == len(labels), (

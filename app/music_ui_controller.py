@@ -18,9 +18,8 @@ from app.music_controller import (
     OWNER_PREVIEW,
     MusicController,
     beat_ratio_for_sensitivity,
-    list_audio_inputs,
-    list_audio_outputs,
 )
+from app.music_devices import list_audio_inputs, list_audio_outputs
 from app.music_gate import (
     db_for_slider,
     format_db,
@@ -40,6 +39,12 @@ _DEFAULTS = {
     "speed": 30,
     "beat": 40,
     "sensitivity": 50,
+}
+# A preset is a shortcut for the same five controls, not another saved state.
+_PROFILES = {
+    "soft": {"speed": 18, "beat": 15, "sensitivity": 35, "saturation": 40, "smoothing": 82},
+    "balance": _DEFAULTS,
+    "pulse": {"speed": 78, "beat": 85, "sensitivity": 75, "saturation": 85, "smoothing": 25},
 }
 _BANDS = ("bass", "mid", "treble")
 _DEFAULT_BAND_RGB = {"bass": (255, 80, 70), "mid": (180, 90, 255), "treble": (60, 190, 255)}
@@ -114,6 +119,7 @@ class MusicUiController:
     def wire(self) -> None:
         host = self._host
         host.music_toggle_button.clicked.connect(self._toggle)
+        host.music_profiles.selected.connect(self._select_profile)
         self._populate_sources()
         host.music_source_segment.selected.connect(self._on_source_type_changed)
         host.music_source_combo.currentIndexChanged.connect(self._on_source_changed)
@@ -174,6 +180,7 @@ class MusicUiController:
         # The slot eases its height and opacity phases independently.
         self._gate_anim.setEasingCurve(QEasingCurve.Linear)
         self._gate_anim.finished.connect(slot.finish_transition)
+        self._gate_anim.valueChanged.connect(host.music_card.fit_visual)
 
     def _set_gate_visible_instant(self, visible: bool) -> None:
         row = getattr(self._host, "music_gate_row", None)
@@ -183,6 +190,7 @@ class MusicUiController:
         self._gate_anim.stop()
         slot.set_progress(1.0 if visible else 0.0)
         slot.finish_transition()
+        self._host.music_card.fit_visual()
 
     def _animate_gate(self, *, opening: bool) -> None:
         row = getattr(self._host, "music_gate_row", None)
@@ -196,9 +204,7 @@ class MusicUiController:
         play_or_complete(self._gate_anim)
 
     def _setup_preview_fade(self) -> None:
-        """Reveal the live preview bar by growing its height + fading it in,
-        instead of popping it on/off (which jumps the sliders below it).
-        """
+        """Fade the output swatch into the fixed toolbar without moving the wave."""
         host = self._host
         preview = getattr(host, "music_preview", None)
         slot = getattr(host, "music_preview_slot", None)
@@ -302,7 +308,7 @@ class MusicUiController:
         showing_bands = checking or active
         for widget in self._tuning_widgets():
             self._fade(widget, enabled=tuning, shown=tuning)
-        self._fade(getattr(host, "music_colors_label", None), enabled=True, shown=showing_bands)
+        host.music_profiles.setEnabled(checking or can_use("music_sync"))
         self._fade(getattr(host, "music_bands_row", None), enabled=tuning, shown=showing_bands)
         calibrate = getattr(host, "music_calibrate_button", None)
         if calibrate is not None:
@@ -322,13 +328,10 @@ class MusicUiController:
         effect on a container as well would nest one effect inside another.
         """
         if self._tuning_widget_cache is None:
-            section = getattr(self._host, "music_reaction_section", None)
-            if section is None:
-                return []
-            calibrate = getattr(self._host, "music_calibrate_button", None)
             self._tuning_widget_cache = [
-                widget for widget in section.findChildren(QWidget)
-                if isinstance(widget, (QLabel, LiquidSlider, ValueChip)) and widget is not calibrate
+                widget for section in (self._host.music_card.details, self._host.music_gate_row)
+                for widget in section.findChildren(QWidget)
+                if isinstance(widget, (QLabel, LiquidSlider, ValueChip))
             ]
         return self._tuning_widget_cache
 
@@ -430,10 +433,11 @@ class MusicUiController:
             self._restart_capture()
 
     def _refresh_source_description(self) -> None:
-        label = getattr(self._host, "music_source_description", None)
-        if label is not None:
-            key = "music.source_mic_desc" if self._source == "mic" else "music.source_system_desc"
-            label.setText(self._host._tr(key))
+        source = self._host.music_source_segment
+        key = "music.source_mic_desc" if self._source == "mic" else "music.source_system_desc"
+        source.setAccessibleDescription(self._host._tr(key))
+        self._host.music_source_combo.microphone = self._source == "mic"
+        self._host.music_source_combo.update()
 
     def _on_source_changed(self) -> None:
         # Nor of another microphone.
@@ -462,8 +466,11 @@ class MusicUiController:
         if not self._music.restart_capture():
             # The old capture never let go of the device and has been dropped.
             # Said out loud, rather than leaving a card that looks listening.
-            prefix = "mic_capture_failed" if self._source == "mic" else "audio_capture_unavailable"
-            self._on_failed(f"{prefix}: the device did not let go")
+            self._capture_busy()
+
+    def _capture_busy(self) -> None:
+        prefix = "mic_capture_failed" if self._source == "mic" else "audio_capture_unavailable"
+        self._on_failed(f"{prefix}: the device did not let go")
 
     def _colors_dict(self) -> dict:
         host = self._host
@@ -751,8 +758,10 @@ class MusicUiController:
         # Only one owner drives the strip at a time — stop the others (screen
         # sync, software FX, DIY, sleep/sunrise timers).
         host.stop_streams(exclude=self)
-        # If the strip is powered off the colour stream wouldn't show — turn it
-        # on first so enabling music "just works".
+        if self._music.is_stopping():
+            self._capture_busy()
+            return
+        # Power changes stop standalone streams, so power on before starting ours.
         if not host.power_button.isChecked():
             host.power_button.setChecked(True)
             host._toggle_power()
@@ -763,8 +772,10 @@ class MusicUiController:
             # while a BLE write is in flight, and stays out of the session log.
             host._ble.set_color_stream(red, green, blue)
 
+        if not self._music.start_output(sink):
+            self._capture_busy()
+            return
         self._sink = sink
-        self._music.start_output(sink)
         # The reaction takes the capture over; the check lets go afterwards, so
         # the device stays open and keeps the room it has learned.
         self._end_sound_check()
@@ -824,6 +835,26 @@ class MusicUiController:
             band_colors=self._band_colors_tuple(),
         )
 
+    def _select_profile(self, key: str) -> None:
+        for name, value in _PROFILES[key].items():
+            getattr(self._host, f"music_{name}_slider").jump_to(value)
+        self._on_options_changed()
+
+    def _refresh_profile(self) -> None:
+        host = self._host
+        values = {name: getattr(host, f"music_{name}_slider").value() for name in _DEFAULTS}
+        match = next((key for key, preset in _PROFILES.items() if values == preset), "")
+        if host.music_profiles.current_key() != match:
+            if match:
+                host.music_profiles.set_current(match, animate=False)
+            else:
+                host.music_profiles.clear_selection()
+        summary = "     ·     ".join(
+            f"{host._tr('music.' + name)} {values[name]}%" for name in ("speed", "beat", "smoothing")
+        )
+        host.music_fine_tune.setAccessibleDescription(summary)
+        host.music_fine_tune.update()
+
     def _on_options_changed(self) -> None:
         self._refresh_value_labels()
         self._persist()
@@ -843,9 +874,7 @@ class MusicUiController:
         slider = self._host.music_beat_slider
         if slider.value() == int(value):
             return
-        slider.blockSignals(True)
-        slider.setValue(int(value))
-        slider.blockSignals(False)
+        slider.jump_to(value)
         self._on_options_changed()
 
     def _on_shared_source_changed(self, key: str) -> None:
@@ -889,6 +918,7 @@ class MusicUiController:
             f"{host.music_sensitivity_slider.value()}%"
         )
         self._refresh_shared_views()
+        self._refresh_profile()
         host.music_gate_value.setText(
             host._tr("music.gate_value", value=format_db(db_for_slider(host.music_gate_slider.value())))
         )
@@ -993,7 +1023,9 @@ class MusicUiController:
         # Listen only, and only because the button was pressed. Not behind Pro
         # and not behind a connection: nothing is ever sent to the strip.
         self._apply_options()
-        self._music.acquire(OWNER_PREVIEW)
+        if not self._music.acquire(OWNER_PREVIEW):
+            self._capture_busy()
+            return
         now = monotonic()
         self._check_started_at = now
         self._check_deadline = now + SOUND_CHECK_SECONDS
@@ -1058,6 +1090,7 @@ class MusicUiController:
             button.setText(host._tr("music.check_sound_stop", seconds=remaining))
         else:
             button.setText(host._tr("music.check_sound"))
+        button.reserve_labels(host._tr("music.check_sound"), host._tr("music.check_sound_stop", seconds=SOUND_CHECK_SECONDS))
         button.setToolTip(host._tr("music.check_sound_hint", seconds=SOUND_CHECK_SECONDS))
         if bool(button.property("active")) != checking:
             button.setProperty("active", checking)
@@ -1080,6 +1113,7 @@ class MusicUiController:
         return [meters[band] for band in _BANDS if band in meters]
 
     def _refresh_band_meter_colors(self) -> None:
+        self._host.music_wave.set_colors(QColor(*rgb) for rgb in self._band_colors_tuple())
         meters = getattr(self._host, "music_band_meters", {})
         for band in _BANDS:
             swatch = getattr(self._host, f"music_{band}_swatch", None)
@@ -1105,6 +1139,7 @@ class MusicUiController:
             timer.start()
         elif not wanted and timer.isActive():
             timer.stop()
+            self._host.music_wave.clear()
             for meter in self._band_meters():
                 meter.set_state(False, 0.0)
             self._flash = 0.0
@@ -1138,6 +1173,7 @@ class MusicUiController:
         else:
             self._flash = max(0.0, self._flash - dt / FLASH_S)
         self._last_beat_id = reading.beat_id
+        self._host.music_wave.set_signal(targets, new_beat)
         for index, meter in enumerate(self._band_meters()):
             level = follow_level(meter.level(), targets[index], dt)
             meter.set_state(True, level, self._flash if index == 0 else 0.0)
@@ -1228,6 +1264,11 @@ class MusicUiController:
     def _start_calibration(self) -> None:
         if self._source != "mic":
             return
+        self._apply_options()
+        # Acquire before changing the status or ending a running sound check.
+        if not self._music.acquire(OWNER_CALIBRATION):
+            self._capture_busy()
+            return
         now = monotonic()
         # A check running now comes back afterwards with the time it had left.
         self._resume_check_s = max(0.0, self._check_deadline - now) if self._check_deadline is not None else None
@@ -1238,10 +1279,6 @@ class MusicUiController:
         else:
             status = getattr(self._host, "music_status_label", None)
             self._status_to_restore = status.text() if status is not None else None
-        self._apply_options()
-        # The calibration takes the capture first and the check lets go after,
-        # so the device stays open and the two never speak at once.
-        self._music.acquire(OWNER_CALIBRATION)
         self._calibration = self._music.begin_noise_sample()
         self._calibration_started_at = now
         self._calibration_shown = None
@@ -1285,11 +1322,10 @@ class MusicUiController:
         if succeeded and seconds is None and not self._feeding_a_light():
             # Started on its own: a short check, to see the new gate against the room.
             seconds = CHECK_AFTER_CALIBRATION_S
-        if resume and seconds:
+        if resume and seconds and self._music.acquire(OWNER_PREVIEW):
             # The check takes the capture first and the calibration lets go
             # after, so the device stays open across the hand-over.
             now = monotonic()
-            self._music.acquire(OWNER_PREVIEW)
             self._check_deadline = now + seconds
             self._check_started_at = now - METER_STARTUP_GRACE_S
             self._meter_status = ""

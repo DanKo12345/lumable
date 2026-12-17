@@ -1,192 +1,115 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QToolTip
 
 from app.localization import localization_manager
-from app.theme import qcolor_from_token, theme_manager
-from app.widgets.color_swatch import paint_color_tile
-from app.widgets.lucide_icon import lucide_renderer
+from app.widgets.profile_art import profile_cover
+from app.widgets.sync_controls import _font, _icon, _ink
 
 
 class ProfileListDelegate(QStyledItemDelegate):
-    _tile_cache: dict[tuple[int, int, int, bool, bool], QPixmap] = {}
-    ACTION_SIZE = 22
-    ACTION_GAP = 7
+    """The focus ring follows keyboard navigation. Only an applied card gets a check."""
 
-    def sizeHint(self, option: QStyleOptionViewItem, index) -> QSize:
-        return QSize(super().sizeHint(option, index).width(), 52)
+    GAP = 7
+    FOOTER = 60
 
-    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
+    def sizeHint(self, option, index):
+        return self.parent().gridSize()
+
+    @classmethod
+    def card_rect(cls, rect):
+        return QRectF(rect).adjusted(cls.GAP, cls.GAP, -cls.GAP, -cls.GAP)
+
+    @classmethod
+    def action_rect(cls, rect):
+        card = cls.card_rect(rect)
+        return QRectF(card.right() - 42, card.bottom() - cls.FOOTER / 2 - 18, 36, 36)
+
+    def _mode(self, profile):
+        code = profile["effect_code"]
+        key = self.parent().effect_key(code)
+        if not profile["power"]:
+            return "power", localization_manager.t("schedule.off"), key
+        if not code:
+            return "color", localization_manager.t("nav.color"), key
+        name = localization_manager.effect_name(key) if key else localization_manager.t("profile.mode_effect")
+        return "zap", name, key
+
+    def helpEvent(self, event, view, option, index):
+        profile = index.data(Qt.UserRole)
+        if self.action_rect(option.rect).contains(event.pos()):
+            label = localization_manager.t("configs.menu")
+        else:
+            _, label, _ = self._mode(profile)
+            color = profile["color"]
+            detail = f"{profile['speed']}%" if profile["effect_code"] else QColor(
+                color["r"], color["g"], color["b"]
+            ).name().upper()
+            label = f"{index.data()} · {label} · {detail} · {profile['brightness']}%"
+            schedule = profile.get("schedule") or {}
+            if schedule.get("enabled"):
+                label += f" · {schedule['on_time']}–{schedule['off_time']}"
+        QToolTip.showText(event.globalPos(), label, view)
+        return True
+
+    def paint(self, painter, option, index):
+        view = self.parent()
+        profile = index.data(Qt.UserRole)
+        icon, mode, key = self._mode(profile)
+        active = profile["name"] == view.applied_name
+        highlighted = option.state & (QStyle.State_MouseOver | QStyle.State_HasFocus)
+        card = self.card_rect(option.rect)
+        face = card.adjusted(0, 0, 0, -self.FOOTER)
+        path = QPainterPath()
+        path.addRoundedRect(card, 8, 8)
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.fillPath(path, _ink("surface_soft"))
+        if active or highlighted:
+            tint = _ink("accent_start")
+            tint.setAlpha(38 if active else 18)
+            painter.fillPath(path, tint)
+        painter.setClipPath(path, Qt.IntersectClip)
+        painter.drawPixmap(face.toRect(), profile_cover(profile, key))
+        if active:
+            painter.setBrush(QColor("#de142233"))
+            painter.setPen(QPen(QColor("#78ffffff"), 1))
+            painter.drawEllipse(QRectF(face.left() + 10, face.top() + 10, 23, 23))
+            _icon(painter, "check", face.left() + 14, face.top() + 21.5, 15, QColor("#cbe5ff"))
 
-        palette = theme_manager.palette
-        is_dark = theme_manager.is_dark
-        selected = bool(option.state & QStyle.State_Selected)
-        hovered = bool(option.state & QStyle.State_MouseOver)
-
-        row = QRectF(option.rect).adjusted(6.0, 5.0, -8.0, -5.0)
-        radius = 8.0
-        row_path = QPainterPath()
-        row_path.addRoundedRect(row, radius, radius)
-
-        if selected:
-            fill_top = qcolor_from_token(palette["list_sel"])
-            fill_top.setAlpha(66 if is_dark else 76)
-            fill_bottom = QColor(fill_top)
-            fill_bottom.setAlpha(38 if is_dark else 42)
-        elif hovered:
-            fill_top = qcolor_from_token(palette["list_hover"])
-            fill_top.setAlpha(42 if is_dark else 44)
-            fill_bottom = QColor(fill_top)
-            fill_bottom.setAlpha(22 if is_dark else 26)
-        else:
-            fill_top = QColor(255, 255, 255, 10)
-            fill_bottom = QColor(255, 255, 255, 3) if is_dark else QColor(255, 255, 255, 4)
-
-        row_fill = QLinearGradient(row.left(), row.top(), row.left(), row.bottom())
-        row_fill.setColorAt(0.0, fill_top)
-        row_fill.setColorAt(1.0, fill_bottom)
-        painter.fillPath(row_path, row_fill)
-
-        edge = QColor(255, 255, 255, 14) if is_dark else QColor(100, 130, 210, 28)
-        if hovered:
-            edge = QColor(255, 255, 255, 30) if is_dark else QColor(100, 130, 210, 58)
-        if selected:
-            edge = qcolor_from_token(palette["accent_start"])
-            edge.setAlpha(82 if is_dark else 112)
-        painter.setPen(QPen(edge, 0.9))
-        painter.drawPath(row_path)
-        if selected:
-            accent = qcolor_from_token(palette["accent_start"])
-            accent.setAlpha(180 if is_dark else 210)
-            accent_line = QRectF(row.left() + 1.0, row.top() + 8.0, 2.0, row.height() - 16.0)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(accent)
-            painter.drawRoundedRect(accent_line, 1.0, 1.0)
-
-        action_width = (self.ACTION_SIZE * 2 + self.ACTION_GAP + 8) if selected else 0
-        text_rect = row.adjusted(18.0, 0.0, -(58.0 + action_width), 0.0)
-        profile = index.data(Qt.UserRole) or {}
-
-        # Name (top line)
-        font = QFont(option.font)
-        font.setWeight(QFont.Weight.DemiBold if selected else QFont.Weight.Medium)
+        menu = self.action_rect(option.rect)
+        y = face.bottom()
+        left = card.left() + 15
+        muted = _ink("text_soft")
+        _icon(painter, "more-horizontal", menu.left() + 9, menu.center().y(), 18, muted)
+        painter.setFont(_font(view, 13))
+        level = f"{profile['brightness']}%"
+        level_width = painter.fontMetrics().horizontalAdvance(level)
+        level_rect = QRectF(menu.left() - level_width - 5, y, level_width + 1, self.FOOTER)
+        painter.setPen(muted)
+        painter.drawText(level_rect, Qt.AlignCenter, level)
+        width = level_rect.left() - left - 10
+        if (profile.get("schedule") or {}).get("enabled"):
+            width -= 20
+            _icon(painter, "clock-3", left + width + 4, y + 20, 15, muted)
+        font = _font(view, 15)
+        font.setWeight(QFont.DemiBold)
         painter.setFont(font)
-        painter.setPen(qcolor_from_token(palette["text"]))
-        name_rect = QRectF(text_rect.left(), row.top() + 5.0, text_rect.width(), 20.0)
-        painter.drawText(name_rect, Qt.AlignVCenter | Qt.AlignLeft, index.data(Qt.DisplayRole) or "")
+        painter.setPen(_ink())
+        title = painter.fontMetrics().elidedText(index.data(), Qt.ElideRight, int(width))
+        painter.drawText(QRectF(left, y + 7, width, 24), Qt.AlignVCenter, title)
 
-        # Subtitle (RGB · brightness · mode) — makes a profile read as a saved scene.
-        subtitle = self._profile_subtitle(profile)
-        if subtitle:
-            sub_font = QFont(option.font)
-            sub_font.setPointSizeF(max(7.5, option.font.pointSizeF() - 1.5))
-            painter.setFont(sub_font)
-            painter.setPen(qcolor_from_token(palette["muted"]))
-            sub_rect = QRectF(text_rect.left(), row.top() + 24.0, text_rect.width(), 16.0)
-            painter.drawText(sub_rect, Qt.AlignVCenter | Qt.AlignLeft, subtitle)
-
-        self._paint_color_tile(painter, row, profile, selected)
-        if selected:
-            self._paint_action_icon(painter, self.action_rect(option, "rename"), "pencil", self._is_action_hovered(index, "rename"))
-            self._paint_action_icon(painter, self.action_rect(option, "delete"), "trash-2", self._is_action_hovered(index, "delete"))
+        _icon(painter, icon, left, y + 42, 15, muted)
+        painter.setFont(_font(view, 12))
+        painter.setPen(muted)
+        mode = painter.fontMetrics().elidedText(mode, Qt.ElideRight, int(width - 20))
+        painter.drawText(QRectF(left + 20, y + 32, width - 20, 20), Qt.AlignVCenter, mode)
+        painter.setClipping(False)
+        edge = _ink("accent_start" if active or highlighted else "surface_border")
+        painter.setPen(QPen(edge, 1.5 if option.state & QStyle.State_HasFocus else 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(path)
         painter.restore()
-
-    def _profile_subtitle(self, profile: dict) -> str:
-        color = profile.get("color", {}) or {}
-        try:
-            r = int(color.get("r", 0))
-            g = int(color.get("g", 0))
-            b = int(color.get("b", 0))
-            brightness = int(profile.get("brightness", 100) or 0)
-            effect_code = int(profile.get("effect_code", 0) or 0)
-        except (TypeError, ValueError):
-            return ""
-        subtitle = f"RGB {r}, {g}, {b} · {brightness}%"
-        # Only call out the mode when it's an effect — "static" on every row is noise.
-        if effect_code != 0:
-            subtitle += f" · {localization_manager.t('profile.mode_effect')}"
-        return subtitle
-
-    def _is_action_hovered(self, index, action: str) -> bool:
-        view = self.parent()
-        return (
-            getattr(view, "_hover_action_row", -1) == index.row()
-            and getattr(view, "_hover_action", "") == action
-        )
-
-    def action_rect(self, option: QStyleOptionViewItem, action: str) -> QRectF:
-        row = QRectF(option.rect).adjusted(6.0, 5.0, -8.0, -5.0)
-        tile_left = row.right() - 36.0 - 17.0
-        delete_left = tile_left - self.ACTION_GAP - self.ACTION_SIZE
-        rename_left = delete_left - self.ACTION_GAP - self.ACTION_SIZE
-        left = rename_left if action == "rename" else delete_left
-        return QRectF(left, row.center().y() - self.ACTION_SIZE / 2.0, self.ACTION_SIZE, self.ACTION_SIZE)
-
-    def _paint_action_icon(self, painter: QPainter, rect: QRectF, kind: str, hovered: bool) -> None:
-        renderer = lucide_renderer(kind)
-        # No filled box behind the glyph — a background tile would pick up the
-        # blue selected-row fill and read as a coloured button. Just the glyph,
-        # brighter on hover, so it stays a neutral icon in any theme.
-        icon_size = 16.0
-        inset = (rect.width() - icon_size) / 2.0
-        image = QPixmap(rect.size().toSize())
-        image.fill(Qt.transparent)
-        icon_painter = QPainter(image)
-        icon_painter.setRenderHint(QPainter.Antialiasing)
-        renderer.render(icon_painter, QRectF(inset, inset, icon_size, icon_size))
-        icon_painter.end()
-
-        tint = QPixmap(image.size())
-        tint.fill(Qt.transparent)
-        tint_painter = QPainter(tint)
-        color = qcolor_from_token(theme_manager.palette["text"])
-        color.setAlpha(255 if hovered else 190)
-        tint_painter.fillRect(tint.rect(), color)
-        tint_painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-        tint_painter.drawPixmap(0, 0, image)
-        tint_painter.end()
-        painter.drawPixmap(rect.topLeft(), tint)
-
-    def _paint_color_tile(self, painter: QPainter, row: QRectF, profile: dict, selected: bool) -> None:
-        color_data = profile.get("color", {})
-        color = QColor(
-            int(color_data.get("r", 132)),
-            int(color_data.get("g", 168)),
-            int(color_data.get("b", 236)),
-        )
-
-        tile_width = 36
-        tile_height = 24
-        tile = QRectF(
-            row.right() - tile_width - 17.0,
-            row.center().y() - tile_height / 2.0,
-            tile_width,
-            tile_height,
-        )
-        key = (color.red(), color.green(), color.blue(), theme_manager.is_dark, selected)
-        pixmap = self._tile_cache.get(key)
-        if pixmap is None:
-            pixmap = self._build_tile_pixmap(color, selected)
-            self._tile_cache[key] = pixmap
-        painter.drawPixmap(tile.toRect(), pixmap)
-
-    def _build_tile_pixmap(self, color: QColor, selected: bool) -> QPixmap:
-        pixmap = QPixmap(36, 24)
-        pixmap.fill(Qt.transparent)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.Antialiasing)
-        border = QColor(255, 255, 255, 44 if theme_manager.is_dark else 78)
-        if selected:
-            border = qcolor_from_token(theme_manager.palette["accent_start"])
-            border.setAlpha(118 if theme_manager.is_dark else 136)
-        # radius_ratio 0.5 → fully rounded pill, so it reads as a colour sample
-        # rather than another button.
-        paint_color_tile(
-            painter, QRectF(1.0, 1.0, 34.0, 22.0), color, border_color=border, selected=selected, radius_ratio=0.5
-        )
-        painter.end()
-        return pixmap

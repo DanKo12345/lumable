@@ -230,6 +230,8 @@ class MqttController(QObject):
             "stopped": tr("mqtt.status_off"),
         }.get(self._state, tr("mqtt.status_off"))
         host.mqtt_status_label.setText(text)
+        if hasattr(host, "settings_panel"):
+            host.settings_panel.sync_mqtt(configured=bool(config["host"]))
 
     def relocalize(self) -> None:
         host = self._host

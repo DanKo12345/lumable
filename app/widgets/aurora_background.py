@@ -32,6 +32,7 @@ class AuroraBackground(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._dark = True
+        self._neutral = False
         self._phase = 0.0
         self._phase_target = 0.0
         self._phase_speed = 0.32
@@ -64,7 +65,8 @@ class AuroraBackground(QWidget):
         # timer runs only while the widget is on-screen AND motion is not reduced.
         # This closes the lifecycle gap where a hidden widget flipped back to full
         # would otherwise stay frozen after being shown again.
-        if self.isVisible() and not motion_policy.reduced:
+        if (not self._neutral and self.isVisible() and not self.window().isMinimized()
+                and not self._capture_compatibility and not motion_policy.reduced):
             if not self._timer.isActive():
                 self._elapsed.restart()
                 self._timer.start(self._frame_interval_ms)
@@ -88,10 +90,17 @@ class AuroraBackground(QWidget):
         self._dark = dark
         self.update()
 
+    def set_neutral(self, neutral: bool) -> None:
+        """A neutral surround for judging colours, without a second moving glow."""
+        self._neutral = neutral
+        self._sync_motion_timer()
+        self.update()
+
     def set_capture_compatibility(self, enabled: bool) -> None:
         self._capture_compatibility = bool(enabled)
         self._frame_interval_ms = self.CAPTURE_INTERVAL_MS if self._capture_compatibility else self._active_interval_ms
         self._timer.setInterval(self._frame_interval_ms)
+        self._sync_motion_timer()
         self.update()
 
     def set_target_fps(self, fps: int) -> None:
@@ -152,6 +161,9 @@ class AuroraBackground(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        if self._neutral:
+            painter.fillRect(self.rect(), QColor("#101114" if self._dark else "#f7f8fa"))
+            return
         painter.setRenderHint(QPainter.Antialiasing)
         w = self.width()
         h = self.height()

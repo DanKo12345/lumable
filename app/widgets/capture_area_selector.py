@@ -74,6 +74,7 @@ class CaptureAreaSelector(QWidget):
     """A caption and the four options, each showing the crop it takes."""
 
     selected = Signal(str)
+    region_changed = Signal()
 
     def __init__(self, labels: dict[str, str], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -109,6 +110,7 @@ class CaptureAreaSelector(QWidget):
     def set_current_region(self, region: str, *, animate: bool = True) -> None:
         self.segments.set_current(normalize_region(region), animate=animate)
         self._announce()
+        self.region_changed.emit()
 
     def set_texts(
         self,
@@ -155,4 +157,5 @@ class CaptureAreaSelector(QWidget):
 
     def _on_selected(self, region: str) -> None:
         self._announce()
+        self.region_changed.emit()
         self.selected.emit(region)

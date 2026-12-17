@@ -79,6 +79,7 @@ class LiquidButton(ButtonAnimationMixin, QPushButton):
         self._pointer_x = 0.5
         self._pointer_y = 0.5
         self._icon_kind = ""
+        self._tile_detail = ""
         self._icon_renderer: QSvgRenderer | None = None
         self._icon_pixmap_cache: dict[tuple, QPixmap] = {}
         self._nav_text_cache: tuple[tuple, QPixmap] | None = None
@@ -317,10 +318,45 @@ class LiquidButton(ButtonAnimationMixin, QPushButton):
         painter.scale(scale, scale)
         painter.translate(-anchor)
 
+    def set_tile_detail(self, accent: str, detail: str) -> None:
+        self._tile_detail = detail
+        self._tile_accent = QColor(accent)
+        self.update()
+
+    def _paint_tile(self, painter: QPainter, rect: QRectF) -> None:
+        dark = theme_manager.is_dark
+        active = self._role == "accent"
+        if not self.isEnabled():
+            painter.setOpacity(0.52)
+        accent = self._tile_accent if dark else self._tile_accent.darker(165)
+        tint = QColor(accent)
+        tint.setAlpha((52 if active else 23) + int(22 * self._hover))
+        painter.setBrush(QColor("#191a1e" if dark else "#ffffff"))
+        painter.setPen(Qt.NoPen)
+        painter.drawRoundedRect(rect, 8, 8)
+        painter.setBrush(tint)
+        border = accent if active or self.hasFocus() else QColor(127, 127, 127, 45)
+        painter.setPen(QPen(border, 1.5 if active else 1))
+        painter.drawRoundedRect(rect, 8, 8)
+        text = rect
+        alignment = Qt.AlignCenter
+        if self._icon_renderer is not None:
+            self._draw_svg_icon(painter, QRectF(rect.left() + 11, rect.center().y() - 9, 18, 18), accent)
+            text = rect.adjusted(37, 0, -6, 0)
+            alignment = Qt.AlignLeft | Qt.AlignVCenter
+        painter.setPen(QColor("#f5f6fa" if dark else "#1c1e22"))
+        painter.drawText(text.translated(0, -9), alignment, self.text())
+        painter.setPen(QColor("#b7bac4" if dark else "#53555c"))
+        painter.drawText(text.translated(0, 10), alignment, self._tile_detail)
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         rect = self._animated_rect()
+
+        if self._tile_detail:
+            self._paint_tile(painter, rect)
+            return
 
         if self._role in ("nav", "nav_active"):
             self._paint_nav(painter, rect, self._nav_content_rect())
@@ -367,7 +403,7 @@ class LiquidButton(ButtonAnimationMixin, QPushButton):
         radius = 10.0
 
         if active:
-            bg_alpha = 18 if dark else 30
+            bg_alpha = 38 if dark else 28
         elif self._hover > 0.01:
             bg_alpha = int((11 if dark else 20) * self._hover)
         else:
@@ -376,6 +412,8 @@ class LiquidButton(ButtonAnimationMixin, QPushButton):
             bg_path = QPainterPath()
             bg_path.addRoundedRect(rect, radius, radius)
             fill = QColor(255, 255, 255, bg_alpha) if dark else QColor(40, 55, 95, bg_alpha)
+            if active:
+                fill = QColor(111, 172, 246, bg_alpha)
             painter.fillPath(bg_path, fill)
 
         if active:
@@ -385,10 +423,11 @@ class LiquidButton(ButtonAnimationMixin, QPushButton):
             painter.fillPath(bar_path, accent)
 
         if active:
-            text_color = QColor("#ffffff") if dark else QColor("#18243d")
+            text_color = QColor("#96c6ff") if dark else QColor("#205e9f")
         else:
-            text_color = QColor(255, 255, 255, 150) if dark else QColor(24, 36, 61, 150)
+            text_color = QColor("#c8cbd3") if dark else QColor("#3f4651")
         font = self.font()
+        font.setPixelSize(14)
         font.setWeight(QFont.Weight.DemiBold if active else QFont.Weight.Medium)
         painter.setFont(font)
         painter.setPen(text_color)

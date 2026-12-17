@@ -7,7 +7,6 @@ from PySide6.QtWidgets import QApplication
 from app.constants import WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH
 from app.main_layout import select_section
 from app.main_window import MainWindow
-from app.widgets import LiquidButton
 from app.widgets.license_overlay import LicenseOverlay
 from app.widgets.logs_overlay import LogsOverlay
 
@@ -97,12 +96,18 @@ def test_dense_page_scrolls_at_the_minimum_window_size() -> None:
     window = MainWindow()
     try:
         window.resize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+        # A hidden QScrollArea still has Qt's default 640x480 viewport.
+        window.show()
         select_section(window, "color")
         app.processEvents()
         window.body_scroll.widget().adjustSize()
         app.processEvents()
 
         assert window.body_scroll.verticalScrollBar().maximum() > 0
+        window.body_scroll.verticalScrollBar().setValue(window.body_scroll.verticalScrollBar().maximum())
+        viewport = window.body_scroll.viewport()
+        bottom = window.temperature_slider.mapTo(viewport, window.temperature_slider.rect().bottomLeft())
+        assert viewport.rect().contains(bottom)
     finally:
         window._ble.shutdown()
         window.close()
@@ -130,7 +135,8 @@ def test_music_slider_labels_fit_all_translations() -> None:
             label.ensurePolished()
             metrics = QFontMetrics(label.font())
             assert metrics.inFont("S"), "The measurement requires real fonts"
-            widths.add(label.width())
+            if key != "music.gate":  # The gate has its own row beside Calibrate.
+                widths.add(label.width())
             for text in localization_manager.translation_variants(key):
                 assert metrics.horizontalAdvance(text) <= label.contentsRect().width(), (key, text)
         assert len(widths) == 1
@@ -290,9 +296,13 @@ def test_the_refreshed_music_card_keeps_its_grid_at_the_minimum_window() -> None
         window.body_scroll.widget().adjustSize()
         app.processEvents()
 
+        window.music_fine_tune.click()
+        app.processEvents()
         assert window.body_scroll.verticalScrollBar().maximum() > 0
         assert window.body_scroll.horizontalScrollBar().maximum() == 0
         for widget in (
+            window.music_profiles,
+            window.music_wave,
             window.music_toggle_button,
             window.music_source_segment,
             window.music_source_combo,
@@ -313,15 +323,19 @@ def test_the_refreshed_music_card_keeps_its_grid_at_the_minimum_window() -> None
         for band in ("bass", "mid", "treble"):
             caption = window.music_band_captions[band]
             swatch = getattr(window, f"music_{band}_swatch")
-            gap = swatch.geometry().left() - caption.geometry().right() - 1
-            assert 0 <= gap <= window._sz(10), "a band colour is detached from its label"
-        assert window.music_reaction_label.height() == window.music_colors_label.height()
+            gap = caption.geometry().left() - swatch.geometry().right() - 1
+            assert 0 <= gap <= 10, "a band colour is detached from its label"
+            meter = window.music_band_meters[band]
+            assert meter.width() >= 48
+            assert not meter.geometry().intersects(swatch.geometry())
+        assert window.music_profiles.isVisible() and window.music_fine_tune.isVisible()
         assert window.music_source_segment.parentWidget() is window.music_source_combo.parentWidget()
-        assert window.music_source_segment.geometry().right() < window.music_source_combo.geometry().left()
+        assert not window.music_source_segment.geometry().intersects(window.music_source_combo.geometry())
+        assert window.music_source_combo.height() >= 30
 
         window._music_ui._source = "mic"
         window._music_ui._refresh_source_description()
-        assert window.music_source_description.text() == window._tr("music.source_mic_desc")
+        assert window.music_source_segment.accessibleDescription() == window._tr("music.source_mic_desc")
     finally:
         window._ble.shutdown()
         window.close()
@@ -335,16 +349,66 @@ def test_the_active_music_card_fits_without_an_extra_scroll_on_a_regular_window(
         window.show()
         window.resize(1280, 860)
         select_section(window, "music")
-        window.music_controls.setEnabled(True)
-        window.music_preview.setVisible(True)
-        window.music_preview.setMinimumHeight(window._sz(40))
-        window.music_preview.setMaximumHeight(window._sz(40))
+        window._music_ui._show_preview()
+        window._music_ui._set_gate_visible_instant(True)
+        window.music_fine_tune.click()
         window.body_scroll.widget().adjustSize()
         app.processEvents()
 
         viewport = window.body_scroll.viewport()
         card_bottom = window.music_card.mapTo(viewport, window.music_card.rect().bottomLeft()).y()
         assert card_bottom <= viewport.height(), "the active music card requires an unnecessary scroll"
+    finally:
+        window._ble.shutdown()
+        window.close()
+        app.processEvents()
+
+
+def test_scene_editor_preserves_target_and_warns_before_replacing(monkeypatch) -> None:
+    from app import scene_store
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        monkeypatch.setattr("app.scene_ui_controller.save_settings", lambda _: None)
+        monkeypatch.setattr(scene_store, "MAX_SCENES", 1)
+        window._settings[scene_store.SCENES_KEY] = []
+        group = scene_store.save_group(window._settings, "Office", ["AA:BB"])
+        window._scene_ui.refresh()
+        select_section(window, "scenes")
+        window.show()
+        app.processEvents()
+        target = f"group:{group['group_id']}"
+        combo = window.scenes_target_combo
+        combo.setCurrentIndex(combo.findData(target))
+        field, save = window.scenes_name_field, window.scenes_save_button
+        field.setText("   ")
+        assert not save.isEnabled()
+        field.setText("Desk")
+        select_section(window, "color")
+        with window._suppress_signals():
+            window.brightness_slider.setValue(39)
+            window.power_button.setChecked(True)
+            window._sync_power_button()
+        select_section(window, "scenes")
+        assert "39%" in window.scene_readout.text()
+        assert combo.currentData() == target and field.text() == "Desk"
+        assert save.text() == window._tr("scenes.save")
+        save.click()
+        tile, = window.scenes_grid.tiles()
+        assert tile.data.target_label == "Office" and tile.data.level == "39%"
+        assert not window.scenes_empty_state.isVisible()
+        field.setText("Another")
+        assert not save.isEnabled() and save.text() == window._tr("scenes.full")
+        field.setText("  desk  ")
+        assert save.isEnabled() and save.text() == window._tr("scenes.replace")
+        with window._suppress_signals():
+            window.power_button.setChecked(False)
+            window._sync_power_button()
+        save.click()
+        replaced, = window.scenes_grid.tiles()
+        assert replaced.scene_id == tile.scene_id
+        assert replaced.data.level == window._tr("schedule.off")
     finally:
         window._ble.shutdown()
         window.close()
@@ -371,6 +435,8 @@ def test_the_refreshed_groups_card_uses_a_compact_two_column_grid() -> None:
         window.show()
         window.resize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         select_section(window, "scenes")
+        assert not window.groups_card.isVisible()
+        window.groups_toggle.click()
         window.body_scroll.widget().adjustSize()
         app.processEvents()
 
@@ -408,9 +474,9 @@ def _automation_page_is_intact(window) -> None:
     cards = (
         window.automations_card,
         window.automations_rules_card,
-        window.automations_journal_card,
         window.automations_bridge_card,
     )
+    assert window.automations_journal_card.isHidden()
     for card in cards:
         assert card.isVisibleTo(page), "a card on the automations page is hidden"
         assert _fits_horizontally(card, canvas), "a card is wider than the page"
@@ -425,12 +491,18 @@ def _automation_page_is_intact(window) -> None:
     # Each rule's own toggle stays inside its row, and the generated detail line is
     # given the height it needs rather than being clipped to one line.
     for row in window._automation_ui._rows:
-        toggle = row.findChildren(LiquidButton)[0]
+        toggle = row.toggle
         assert _fits_horizontally(toggle, row), "a rule's toggle is outside its row"
 
     status = window.automations_pause_status
     assert "\n" in status.text(), "this check wants the two-line pause state"
     assert status.heightForWidth(status.width()) <= status.height(), "the pause caveat is clipped"
+    window._automation_ui.show_tab("journal")
+    QApplication.processEvents()
+    assert window.automations_journal_card.isVisibleTo(page)
+    assert _fits_horizontally(window.automations_journal_card, canvas)
+    window._automation_ui.show_tab("rules")
+    QApplication.processEvents()
 
 
 def test_the_automations_page_scrolls_instead_of_clipping_at_the_minimum_window() -> None:
@@ -523,8 +595,8 @@ def test_the_current_nav_item_is_scrolled_into_view() -> None:
         rail = window.nav_scroll
         assert rail.verticalScrollBar().maximum() > 0, "this check needs a rail that scrolls"
 
-        # The last item in the list is the one the rail has to move for.
-        last_key = list(window._nav_buttons)[-1]
+        # Settings stays pinned below the list.
+        last_key = "automations"
         select_section(window, last_key)
         # The reveal is deferred by a zero timer: on the first pass the rail has not
         # been laid out, so scrolling immediately would move nothing.
@@ -598,11 +670,15 @@ def test_sidebar_compacts_at_minimum_height() -> None:
         assert _contained_vertically(window.device_status_card, window)
         assert _contained_vertically(window.device_status, window.device_status_card)
 
-        # No nav item is dropped — every one remains a child of the scrolled list
-        # and thus reachable, even when the list is taller than its viewport.
+        # The list scrolls independently of the remote and Settings.
         nav_list = window.nav_scroll.widget()
-        for button in window._nav_buttons.values():
-            assert button.parentWidget() is nav_list
+        for key, button in window._nav_buttons.items():
+            if key == "settings":
+                assert button.isVisibleTo(window) and _contained_vertically(button, window)
+                assert button.parentWidget() is not nav_list
+            else:
+                assert button.parentWidget() is nav_list
+        assert _contained_vertically(window.strip_remote, window)
         if window.nav_scroll.widget().height() > window.nav_scroll.viewport().height():
             assert window.nav_scroll.verticalScrollBar().maximum() > 0
 

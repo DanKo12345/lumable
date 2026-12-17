@@ -679,7 +679,7 @@ def test_license_purchase_view_has_the_premium_hierarchy() -> None:
         assert overlay._hero_title is not None
         assert overlay._hero_title.text() == "Unlock every feature"
         assert overlay.buy_button._role == "premium"
-        assert overlay.buy_button._icon_kind == "crown"
+        assert overlay.buy_button.icon_name == "crown"
         assert (overlay.buy_button.width(), overlay.buy_button.height()) == (400, 52)
         assert overlay._have_key_link.text().endswith("→")
         assert overlay._have_key_link.accessibleName() == "I already have a key"

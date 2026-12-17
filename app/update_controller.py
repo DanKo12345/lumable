@@ -63,8 +63,8 @@ class UpdateController(QObject):
             self._silent_check = False
 
     def check(self) -> None:
-        if self.result is not None and self.result.state == "available":
-            self.open_update_page()
+        if self.result is not None and self.result.state == "available" and self.result.info:
+            self._notify_update(self.result.info, False)
             return
         if self._is_rate_limit_active():
             self.open_releases_page()
@@ -145,7 +145,7 @@ class UpdateController(QObject):
                 return
             settings["updates_notified_version"] = info.latest_version
             settings["updates_notified_at"] = now
-            save_settings(settings)
+            self._persist(settings, "updates_notified_version", "updates_notified_at")
         show = getattr(self._host, "_show_update_overlay", None)
         if callable(show):
             show(info)
@@ -157,13 +157,14 @@ class UpdateController(QObject):
         if not isinstance(settings, dict):
             return
         settings["updates_skipped_version"] = canonical_version(version)
-        save_settings(settings)
+        self._persist(settings, "updates_skipped_version")
 
-    def open_update_page(self) -> None:
-        if self.result is None or self.result.info is None or not self.result.info.url:
-            self._host._show_error(self._host._tr("updates.no_download_url"))
-            return
-        QDesktopServices.openUrl(QUrl(self.result.info.url))
+    def _persist(self, settings, *keys: str) -> None:
+        queue = getattr(self._host, "_queue_preferences", None)
+        if callable(queue):
+            queue(*keys)
+        else:
+            save_settings(settings)
 
     def open_releases_page(self) -> None:
         if not self._releases_url:
@@ -193,7 +194,7 @@ class UpdateController(QObject):
             return
         settings["updates_last_auto_check_at"] = int(time())
         settings["updates_last_auto_check_version"] = self._current_version
-        save_settings(settings)
+        self._persist(settings, "updates_last_auto_check_at", "updates_last_auto_check_version")
 
     def _start_check_animation(self) -> None:
         self._checking_phase = 0

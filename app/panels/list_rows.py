@@ -1,11 +1,4 @@
-"""Shared building blocks for grouped setting lists.
-
-Both the timers card and the schedule card are lists of "one setting per row":
-an icon tile that carries the meaning, a title (with an optional status line
-under it), and the controls pinned to the right. Keeping the construction in one
-place is what makes the two cards look like the same product rather than two
-takes on the same idea.
-"""
+"""Shared rows, separators and dimensions for Studio settings."""
 
 from __future__ import annotations
 
@@ -21,7 +14,6 @@ from app.ui_metrics import (
     ROW_INSET,
     SPACE_MD,
     SPACE_SM,
-    SPACE_XS,
 )
 from app.widgets import IconTile
 
@@ -50,7 +42,6 @@ class Hairline(QWidget):
 
 ROW_PAD = ROW_INSET
 TILE_GAP = SPACE_MD
-CHIP_H = 32       # every chip in a row shares one height
 BTN_W = ACTION_WIDTH       # right-most action column
 BTN_H = ACTION_HEIGHT
 
@@ -129,64 +120,6 @@ def plain_row(host: PanelHost, title: str) -> tuple[QWidget, QHBoxLayout, QLabel
     layout.addWidget(label, 0, Qt.AlignVCenter)
     layout.addStretch(1)
     return row, layout, label
-
-
-def caption(text: str) -> QLabel:
-    """The quiet lead-in that the chips next to it answer."""
-    label = QLabel(text)
-    label.setObjectName("settingsRowCaption")
-    label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-    return label
-
-
-def control_group(host: PanelHost, width: int, lead: QLabel | None = None) -> tuple[QWidget, QHBoxLayout]:
-    """Fixed-width, right-aligned control cluster.
-
-    The width is shared by every row of a card so the chips end on one vertical.
-    An optional lead-in label rides inside the cluster: on a wide window it stays
-    glued to the chips it describes instead of drifting into empty space.
-    """
-    box = QWidget()
-    box.setObjectName("settingsControls")
-    box.setFixedWidth(host._sz(width))
-    layout = QHBoxLayout(box)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(host._sz(SPACE_SM))
-    layout.addStretch(1)
-    if lead is not None:
-        layout.addWidget(lead, 0, Qt.AlignVCenter)
-        layout.addSpacing(host._sz(SPACE_XS))
-    return box, layout
-
-
-def half_cell(host: PanelHost, kind: str, tint: str, title: str) -> tuple[QWidget, QHBoxLayout, QLabel]:
-    """Half of a paired row — two of these split one row into equal columns.
-
-    Used when two settings are the same kind of thing (an on-time and an
-    off-time): side by side they read as a pair, and together they fill a wide
-    card instead of leaving a hole in the middle.
-    """
-    cell = QWidget()
-    cell.setObjectName("settingsHalfCell")
-    layout = QHBoxLayout(cell)
-    layout.setContentsMargins(
-        host._sz(ROW_PAD), host._sz(SPACE_SM), host._sz(ROW_PAD), host._sz(SPACE_SM)
-    )
-    layout.setSpacing(host._sz(SPACE_MD))
-    tile = IconTile(kind, tint)
-    layout.addWidget(tile, 0, Qt.AlignVCenter)
-    layout.addSpacing(host._sz(TILE_GAP - 10))
-    label = QLabel(title)
-    label.setObjectName("settingsRowTitle")
-    # Deliberately no stretch on the title: the value belongs next to its name,
-    # not pushed to the far edge of the column.
-    layout.addWidget(label, 0, Qt.AlignVCenter)
-    return cell, layout, label
-
-
-def v_divider(host: PanelHost) -> QWidget:
-    """Vertical hairline between two half cells."""
-    return Hairline(vertical=True)
 
 
 def divider(host: PanelHost) -> QWidget:

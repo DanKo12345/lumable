@@ -2,69 +2,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter
 from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
-from app.theme import overlay_panel_colors, qcolor_from_token, theme_manager
+from app.theme import theme_manager
 from app.widgets.animation_helpers import play_or_complete
-from app.widgets.liquid_button import LiquidButton
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, close_button
 
 ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "icon.ico"
-
-
-class _AboutPanel(QFrame):
-    RADIUS = 24.0
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        # Fixed width, but the height adapts down to fit a short window (860×420
-        # at 150%). The header and footer stay pinned; only the middle scroll
-        # gives up height. The owner caps the max via _fit_to_parent().
-        self.setFixedWidth(580)
-        self.setMinimumHeight(300)
-        self.setMaximumHeight(620)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
-
-        fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        panel_top, panel_bottom = overlay_panel_colors()
-        fill.setColorAt(0.0, panel_top)
-        fill.setColorAt(1.0, panel_bottom)
-        painter.fillPath(path, fill)
-
-        shine = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
-        shine.setColorAt(0.0, QColor(255, 255, 255, 26 if theme_manager.is_dark else 58))
-        shine.setColorAt(0.42, QColor(255, 255, 255, 5 if theme_manager.is_dark else 16))
-        shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillPath(path, shine)
-
-        # Soft accent halo behind the title — matches the License window so the
-        # two dialogs read as one family.
-        halo = QRadialGradient(rect.center().x(), rect.top() + rect.height() * 0.13, rect.width() * 0.6)
-        accent = qcolor_from_token(theme_manager.palette["accent_start"])
-        halo.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 52 if theme_manager.is_dark else 40))
-        halo.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
-        painter.fillPath(path, halo)
-
-        border = qcolor_from_token(theme_manager.palette["surface_border"])
-        border.setAlpha(92 if theme_manager.is_dark else 104)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawPath(path)
 
 
 class AboutOverlay(QWidget):
     closed = Signal()
     guideRequested = Signal()
 
-    def __init__(self, labels: dict[str, str], parent: QWidget | None = None) -> None:
+    def __init__(self, labels: dict[str, str], parent: QWidget | None = None, *, controllers=()) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -82,12 +36,14 @@ class AboutOverlay(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addStretch(1)
-        self._panel = _AboutPanel(self)
+        self._panel = StudioPanel(self)
+        self._panel.setFixedWidth(620)
+        self._panel.setMinimumHeight(300)
         layout.addWidget(self._panel, 0, Qt.AlignCenter)
         layout.addStretch(1)
 
         panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(28, 26, 28, 26)
+        panel_layout.setContentsMargins(24, 20, 24, 18)
         panel_layout.setSpacing(12)
 
         header = QHBoxLayout()
@@ -98,7 +54,6 @@ class AboutOverlay(QWidget):
         icon_label.setPixmap(icon.pixmap(52, 52))
         icon_label.setFixedSize(56, 56)
         icon_label.setAlignment(Qt.AlignCenter)
-        header.addStretch(1)
         header.addWidget(icon_label)
 
         title_stack = QVBoxLayout()
@@ -112,6 +67,7 @@ class AboutOverlay(QWidget):
         meta.setObjectName("aboutEditionPro" if "Pro" in labels["meta"] else "aboutMuted")
         header.addLayout(title_stack)
         header.addStretch(1)
+        header.addWidget(close_button(self.close_overlay))
         panel_layout.addLayout(header)
 
         scroll = QScrollArea(self._panel)
@@ -128,11 +84,13 @@ class AboutOverlay(QWidget):
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 8)
         content_layout.setSpacing(14)
-        content_layout.addWidget(self._section(content, labels["author_title"], labels["author_text"]))
         if labels.get("supported_text"):
             content_layout.addWidget(
                 self._section(content, labels.get("supported_title", ""), labels["supported_text"])
             )
+            for entry in controllers:
+                content_layout.addWidget(self._controller_row(entry, labels.get("experimental", "")))
+        content_layout.addWidget(self._section(content, labels["author_title"], labels["author_text"]))
         content_layout.addWidget(self._section(content, labels["privacy_title"], labels["privacy_text"]))
         content_layout.addWidget(self._section(content, labels["components_title"], labels["components_text"]))
         content_layout.addStretch(1)
@@ -141,14 +99,13 @@ class AboutOverlay(QWidget):
 
         ok_row = QHBoxLayout()
         ok_row.setContentsMargins(0, 4, 0, 0)
-        guide_button = LiquidButton(labels.get("guide", ""), "ghost", self._panel)
-        guide_button.setFixedSize(184, 38)
+        guide_button = StudioAction(labels.get("guide", ""), "circle-play")
         guide_button.clicked.connect(self._request_guide)
         self._guide_button = guide_button
         ok_row.addWidget(guide_button, 0, Qt.AlignLeft | Qt.AlignVCenter)
         ok_row.addStretch(1)
-        ok_button = LiquidButton(labels["ok"], "accent_soft", self._panel)
-        ok_button.setFixedSize(100, 38)
+        ok_button = StudioAction(labels["ok"], "check", accent=True)
+        ok_button.setMinimumWidth(94)
         ok_button.clicked.connect(self.close_overlay)
         self._ok_button = ok_button
         ok_row.addWidget(ok_button, 0, Qt.AlignRight | Qt.AlignVCenter)
@@ -158,13 +115,32 @@ class AboutOverlay(QWidget):
         self.guideRequested.emit()
         self.close_overlay()
 
-    def _section(self, parent: QWidget, title_text: str, body_text: str, *, min_height: int | None = None) -> QFrame:
+    @staticmethod
+    def _controller_row(entry, experimental):
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 8, 0)
+        layout.setSpacing(12)
+        name = QLabel(entry["name"])
+        name.setObjectName("aboutFamily")
+        name.setFixedWidth(162)
+        name.setWordWrap(True)
+        layout.addWidget(name, 0, Qt.AlignTop)
+        aliases = QLabel(entry.get("aliases", ""))
+        aliases.setObjectName("aboutBody")
+        aliases.setWordWrap(True)
+        layout.addWidget(aliases, 1)
+        if entry.get("experimental"):
+            badge = QLabel(experimental)
+            badge.setObjectName("deviceExperimentalBadge")
+            layout.addWidget(badge, 0, Qt.AlignTop)
+        return row
+
+    def _section(self, parent: QWidget, title_text: str, body_text: str) -> QFrame:
         section = QFrame(parent)
         section.setObjectName("aboutSection")
-        if min_height is not None:
-            section.setMinimumHeight(min_height)
         layout = QVBoxLayout(section)
-        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setContentsMargins(0, 12, 10, 0)
         layout.setSpacing(7)
         title = QLabel(title_text, section)
         title.setObjectName("aboutSectionTitle")
@@ -264,27 +240,26 @@ class AboutOverlay(QWidget):
                 font-weight: 600;
             }}
             #aboutEditionPro {{
-                color: #f0c060;
-                font-size: 12px;
-                font-weight: 700;
+                color: {"#f0c060" if theme_manager.is_dark else "#845708"};
+                font-size: 13px;
+                font-weight: 600;
             }}
             #aboutSection {{
-                background: {palette["field"]};
-                border: 1px solid {palette["field_border"]};
-                border-radius: 16px;
+                background: transparent;
+                border-top: 1px solid {palette["field_border"]};
             }}
-            #aboutSectionTitle {{
+            #aboutSectionTitle, #aboutFamily {{
                 color: {palette["text"]};
-                font-size: 13px;
-                font-weight: 800;
+                font-size: 16px;
+                font-weight: 600;
             }}
+            #aboutFamily {{ font-size: 13px; }}
             #aboutBody {{
                 color: {palette["text_soft"]};
-                font-size: 12px;
-                font-weight: 500;
-                line-height: 1.35em;
+                font-size: 13px;
+                font-weight: 400;
             }}
-            #aboutScroll, #aboutScrollContent {{
+            #aboutScroll, #aboutScroll > QWidget, #aboutScrollContent {{
                 background: transparent;
                 border: none;
             }}

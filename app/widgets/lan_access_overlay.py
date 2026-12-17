@@ -1,64 +1,19 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, Qt, Signal
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from app.theme import overlay_panel_colors, qcolor_from_token, theme_manager
+from app.theme import theme_manager
 from app.widgets.animation_helpers import play_or_complete
-from app.widgets.liquid_button import LiquidButton
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, dialog_header
 
 
-class _Panel(QFrame):
-    RADIUS = 24.0
-
+class _Panel(StudioPanel):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setFixedSize(472, 306)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, self.RADIUS, self.RADIUS)
-        fill = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        panel_top, panel_bottom = overlay_panel_colors()
-        fill.setColorAt(0.0, panel_top)
-        fill.setColorAt(1.0, panel_bottom)
-        painter.fillPath(path, fill)
-        border = qcolor_from_token(theme_manager.palette["surface_border"])
-        border.setAlpha(98 if theme_manager.is_dark else 110)
-        painter.setPen(QPen(border, 1.0))
-        painter.drawPath(path)
-
-
-class _WarningMark(QWidget):
-    """Small vector warning sign, crisp at every DPI without an emoji glyph."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(42, 38)
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        triangle = QPainterPath()
-        triangle.moveTo(21, 2)
-        triangle.lineTo(40, 35)
-        triangle.quadTo(40.7, 37, 38, 37)
-        triangle.lineTo(4, 37)
-        triangle.quadTo(1.3, 37, 2, 35)
-        triangle.closeSubpath()
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(244, 187, 94))
-        painter.drawPath(triangle)
-        painter.setPen(QPen(QColor(44, 35, 20), 3.0, Qt.SolidLine, Qt.RoundCap))
-        painter.drawLine(21, 12, 21, 24)
-        painter.setBrush(QColor(44, 35, 20))
-        painter.drawEllipse(QRectF(19.4, 29, 3.2, 3.2))
+        self.setFixedWidth(510)
 
 
 class LanAccessOverlay(QWidget):
@@ -89,35 +44,31 @@ class LanAccessOverlay(QWidget):
         layout.addStretch(1)
 
         panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(32, 22, 32, 22)
+        panel_layout.setContentsMargins(24, 18, 24, 20)
         panel_layout.setSpacing(8)
-
-        panel_layout.addWidget(_WarningMark(self._panel), 0, Qt.AlignHCenter)
 
         title = QLabel(labels["title"], self._panel)
         title.setObjectName("lanTitle")
-        title.setAlignment(Qt.AlignHCenter)
-        panel_layout.addWidget(title)
+        panel_layout.addLayout(dialog_header(title, "network", self.close_overlay))
 
         body = QLabel(labels["body"], self._panel)
         body.setObjectName("lanBody")
-        body.setAlignment(Qt.AlignHCenter)
         body.setWordWrap(True)
         panel_layout.addWidget(body)
 
         note = QLabel(labels["note"], self._panel)
         note.setObjectName("lanNote")
-        note.setAlignment(Qt.AlignHCenter)
         note.setWordWrap(True)
         panel_layout.addWidget(note)
         buttons = QHBoxLayout()
-        buttons.setContentsMargins(40, 4, 40, 0)
+        buttons.setContentsMargins(0, 12, 0, 0)
+        buttons.addStretch(1)
         buttons.setSpacing(10)
-        cancel = LiquidButton(labels["cancel"], "ghost", self._panel)
-        cancel.setFixedSize(170, 40)
+        cancel = StudioAction(labels["cancel"], role="ghost", parent=self._panel)
+        cancel.setMinimumWidth(115)
         cancel.clicked.connect(self.close_overlay)
-        allow = LiquidButton(labels["allow"], "accent", self._panel)
-        allow.setFixedSize(170, 40)
+        allow = StudioAction(labels["allow"], role="accent", parent=self._panel)
+        allow.setMinimumWidth(115)
         allow.clicked.connect(self._accept)
         buttons.addWidget(cancel)
         buttons.addWidget(allow)
@@ -132,6 +83,7 @@ class LanAccessOverlay(QWidget):
         if parent is not None:
             self.setGeometry(parent.rect())
             parent.installEventFilter(self)
+        self._panel.fit_content()
         self.show()
         self.raise_()
         self.setFocus(Qt.PopupFocusReason)
@@ -183,10 +135,9 @@ class LanAccessOverlay(QWidget):
         palette = theme_manager.palette
         self.setStyleSheet(
             f"""
-            #lanTitle {{ color: {palette["text"]}; font-size: 20px; font-weight: 800; }}
             #lanBody {{ color: {palette["text_soft"]}; font-size: 13px; font-weight: 500; }}
             #lanNote {{
-                color: {palette["text_soft"]}; font-size: 11px; font-weight: 600;
+                color: {palette["text_soft"]}; font-size: 12px; font-weight: 600;
                 background: {palette["field_alt"]}; border: 1px solid {palette["field_border"]};
                 border-radius: 10px; padding: 9px 12px;
             }}

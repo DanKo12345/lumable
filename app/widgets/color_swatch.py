@@ -66,12 +66,14 @@ class ColorSwatch(QWidget):
         parent: QWidget | None = None,
         *,
         radius_ratio: float = 0.5,
+        flat: bool = False,
     ) -> None:
         super().__init__(parent)
         self._theme_provider = theme_provider
         self._color = QColor(88, 182, 255)
         # 0.5 = circle (square widget); lower values give a rounded rectangle.
         self._radius_ratio = radius_ratio
+        self._flat = flat
         self.setFixedSize(32, 32)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip("")
@@ -103,6 +105,11 @@ class ColorSwatch(QWidget):
             border_color.setAlpha(min(255, border_color.alpha() + 80))
         if not theme_manager.is_dark and self._color.lightness() < 60:
             border_color = QColor(60, 80, 140, 120)
+        if self._flat:
+            painter.setBrush(self._color)
+            painter.setPen(QPen(border_color, 1))
+            painter.drawEllipse(rect)
+            return
         paint_color_tile(
             painter,
             rect,

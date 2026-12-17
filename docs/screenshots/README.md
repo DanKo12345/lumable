@@ -14,13 +14,17 @@ python tools/shoot_screen.py automations --demo rule-edit  --size 1280x860 --the
 ```
 
 The public README images use separate, reproducible showcase states rather than
-real controller data:
+real controller data. The [0.5.0 comparison](../releases/0.5.0-before-after.md)
+uses the same 1320 × 860 dark-theme presets on the `v0.4.7-beta` source and 0.5.0.
+The two captures are shown at equal scale, without transitions or retouching:
 
 ```powershell
 $env:LUMABLE_FORCE_PRO = '1'
-python tools/shoot_screen.py ambient     --demo preview            --size 1280x840 --theme dark --language en --out docs/images/lumable-screen-preview-0.4.4-dark.png
-python tools/shoot_screen.py music       --demo music              --size 1280x1100 --theme dark --language en --out docs/images/lumable-music-0.4.4-dark.png
-python tools/shoot_screen.py automations --demo readme-automations --size 1280x860 --theme dark --language en --out docs/images/lumable-automations-dark.png
+python tools/shoot_screen.py color       --demo readme-color       --size 1320x860 --theme dark --language en --out docs/images/lumable-color-0.5.0.png
+python tools/shoot_screen.py ambient     --demo preview            --size 1320x860 --theme dark --language en --out docs/images/lumable-ambient-0.5.0.png
+python tools/shoot_screen.py music       --demo music              --size 1320x860 --theme dark --language en --out docs/images/lumable-music-0.5.0.png
+python tools/shoot_screen.py automations --demo readme-automations --size 1320x860 --theme dark --language en --out docs/images/lumable-automations-0.5.0.png
+python tools/shoot_screen.py settings     --size 1320x860 --theme light --language en --out docs/images/lumable-settings-0.5.0-light.png
 ```
 
 `LUMABLE_FORCE_PRO` is a source-only demo switch for this isolated screenshot process;

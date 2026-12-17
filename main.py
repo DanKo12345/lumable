@@ -6,6 +6,13 @@ from app.crash_logging import install_crash_logging, write_current_exception
 
 
 def main() -> int:
+    if getattr(sys, "frozen", False) and sys.argv[1:2] == ["--apply-update"]:
+        from app.updates.worker import run as apply_update
+
+        try:
+            return apply_update(int(sys.argv[2]), *sys.argv[3:])
+        except Exception:
+            return 1
     install_crash_logging()
     try:
         if "--scheduled-action" in sys.argv:

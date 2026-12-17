@@ -137,7 +137,7 @@ class EffectPreviewStrip(QWidget):
     def _apply_motion_state(self) -> None:
         # One rule for show/hide and policy flips: the preview animates only while
         # on-screen AND motion is not reduced. Reduced settles a clear static frame.
-        if self.isVisible() and not motion_policy.reduced:
+        if self.isVisible() and not self.window().isMinimized() and not motion_policy.reduced:
             if not self._timer.isActive():
                 self._timer.start()
             if self._pulse_anim.state() != QPropertyAnimation.State.Running:
@@ -266,7 +266,7 @@ class EffectPreviewStrip(QWidget):
         new_key = effect_key or "static_color"
         new_code = int(effect_code)
         changed = new_key != self._effect_key or new_code != self._effect_code
-        if changed and not motion_policy.reduced and self.isVisible() and self.width() > 4 and self.height() > 4:
+        if changed and not motion_policy.reduced and self.isVisible() and not self.window().isMinimized() and self.width() > 4 and self.height() > 4:
             # Cross-dissolve from the previous look to the new one.
             self._prev_pixmap = self.grab()
             self._switch_anim.stop()

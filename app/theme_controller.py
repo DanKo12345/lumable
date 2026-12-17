@@ -37,12 +37,11 @@ class ThemeController:
         return build_theme_stylesheet(self._host._theme_tokens, getattr(self._host, "_ui_scale", 1.0))
 
     def sync_theme_button(self) -> None:
-        labels = {
-            "dark": self._host._tr("theme.dark"),
-            "light": self._host._tr("theme.light"),
-            "auto": self._host._tr("theme.auto"),
-        }
-        self._host.theme_button.setText(labels.get(self._host._theme_mode, self._host._tr("theme.auto")))
+        for mode, button in self._host.theme_choices.items():
+            caption = self._host._tr(f"theme.{mode}")
+            button.setText(caption)
+            button.setAccessibleName(f"{self._host._tr('settings.theme')}: {caption}")
+            button.setChecked(self._host._theme_mode == mode)
 
     def apply_slider_theme(self) -> None:
         slider_accents = {
@@ -68,6 +67,7 @@ class ThemeController:
             update_status_dot()
         self._host.hero_signature.refresh_theme()
         self._host.effect_preview.update()
+        self._host.effects_card.refresh_theme()
         self._host.profile_list.viewport().update()
         for button in self._host._buttons:
             button.update()
@@ -128,13 +128,18 @@ class ThemeController:
         self.refresh_theme_widgets()
 
     def toggle_theme(self) -> None:
-        snapshot = self._host.grab()
         # auto → light → dark → auto: from the default "auto" a single click shows
         # the light theme (clicking to "dark" first looked like nothing happened
         # when the system was already dark).
         order = ("auto", "light", "dark")
         current_index = order.index(self._host._theme_mode) if self._host._theme_mode in order else 0
-        self._host._theme_mode = order[(current_index + 1) % len(order)]
+        self.set_theme(order[(current_index + 1) % len(order)])
+
+    def set_theme(self, mode: str) -> None:
+        if mode not in ("auto", "dark", "light") or mode == self._host._theme_mode:
+            return
+        snapshot = self._host.grab()
+        self._host._theme_mode = mode
         self._host._is_dark = self.resolve_dark_from_mode(self._host._theme_mode)
         self._host._settings["theme_mode"] = self._host._theme_mode
         self._host._settings["theme"] = "dark" if self._host._is_dark else "light"

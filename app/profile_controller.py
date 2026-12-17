@@ -45,11 +45,11 @@ class ProfileController:
         on_log: Callable[[str], None],
         translate: Callable[[str], str],
         profile_list: QListWidget,
-    ) -> None:
+    ) -> bool:
         clean_name = name.strip()
         if not clean_name:
             on_error(translate("error.enter_profile_name"))
-            return
+            return False
         state = asdict(collect_state(clean_name))
         for index, profile in enumerate(self._profiles):
             if str(profile.get("name", "")).lower() == clean_name.lower():
@@ -60,11 +60,12 @@ class ProfileController:
                 ensure_profile_capacity(self.user_profile_count())
             except ProfileLimitError:
                 on_error(translate("error.profile_limit_free"))
-                return
+                return False
             self._profiles.append(state)
         save_profiles(self._profiles)
         self.refresh_list(profile_list)
         on_log(localization_manager.status_config_event("saved", name=clean_name))
+        return True
 
     def delete_selected_profile(
         self,
@@ -100,11 +101,15 @@ class ProfileController:
             on_error(translate("error.enter_profile_name"))
             return
         old_name = str(profile.get("name", ""))
+        # Qt returns a copy of the dictionary stored in UserRole.
         for entry in self._profiles:
-            if entry is not profile and str(entry.get("name", "")).strip().lower() == clean_name.lower():
+            if entry["name"] != old_name and entry["name"].strip().casefold() == clean_name.casefold():
                 on_error(translate("error.profile_name_exists"))
                 return
-        profile["name"] = clean_name
+        for entry in self._profiles:
+            if entry["name"] == old_name:
+                entry["name"] = clean_name
+                break
         save_profiles(self._profiles)
         self.refresh_list(profile_list)
         on_log(translate("status.profile_renamed", old=old_name, new=clean_name))

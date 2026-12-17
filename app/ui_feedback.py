@@ -1,28 +1,30 @@
 from __future__ import annotations
 
 import time
+from collections import deque
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from app.localization import localization_manager
-from app.widgets import LiquidButton
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, close_button
+from app.widgets.timer_studio import StudioLabel
 
 
 class UiFeedback:
     def __init__(
         self,
         parent: QWidget,
-        log_output: QTextEdit,
         theme_provider: Callable[[], dict[str, str]],
         translate: Callable[[str], str],
     ) -> None:
         self._parent = parent
-        self._log_output = log_output
         self._theme_provider = theme_provider
         self._translate = translate
-        self._raw_log_messages: list[str] = []
+        # Localize on demand in the current language, not on every BLE event.
+        self._raw_log_messages: deque[str] = deque(maxlen=2000)
         self._last_error_message = ""
         self._last_error_time = 0.0
 
@@ -38,65 +40,57 @@ class UiFeedback:
             return
         self._last_error_message = message
         self._last_error_time = now
-        parent_width = max(520, self._parent.width() if self._parent is not None else 640)
-        dialog_width = min(620, max(460, parent_width - 80))
-        label_width = max(340, dialog_width - 80)
-        dialog = QDialog(self._parent)
+        dialog = QDialog(self._parent, Qt.Dialog | Qt.FramelessWindowHint)
+        dialog.setAttribute(Qt.WA_TranslucentBackground)
         dialog.setWindowTitle(self._translate("dialog.title"))
         dialog.setModal(True)
-        dialog.setMinimumWidth(dialog_width)
-        dialog.setStyleSheet(
-            f"""
-            QDialog {{
-                background: {theme["surface_strong"]};
-            }}
-            QLabel {{
-                color: {theme["text"]};
-                background: transparent;
-                min-width: {label_width}px;
-                font-size: 13px;
-            }}
-            """
-        )
+        dialog.setFixedWidth(440)
+        root = QVBoxLayout(dialog)
+        root.setContentsMargins(0, 0, 0, 0)
+        panel = StudioPanel(dialog)
+        root.addWidget(panel)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(22, 16, 22, 18)
+        layout.setSpacing(12)
 
-        layout = QVBoxLayout(dialog)
-        layout.setContentsMargins(26, 16, 26, 12)
-        layout.setSpacing(16)
+        bluetooth_off = message == self._translate("error.bluetooth_off") and "\n" in message
+        title, body = message.split("\n", 1) if bluetooth_off else (dialog.windowTitle(), message)
+        header = QHBoxLayout()
+        header.addWidget(StudioLabel(title, icon="bluetooth" if bluetooth_off else "diagnostics", title=True))
+        header.addStretch(1)
+        header.addWidget(close_button(dialog.reject))
+        layout.addLayout(header)
 
-        label = QLabel(message, dialog)
+        label = QLabel(body)
         label.setTextFormat(Qt.PlainText)
-        label.setAlignment(Qt.AlignCenter)
         label.setWordWrap(True)
-        label.setMinimumWidth(label_width)
-        label.setMaximumWidth(label_width)
-        layout.addWidget(label)
+        label.setStyleSheet(f"color: {theme['text_soft']}; background: transparent; font-size: 14px;")
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget { background: transparent; }")
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(label)
+        scroll.setFixedHeight(min(210, max(24, label.heightForWidth(dialog.width() - 62) + 2)))
+        layout.addWidget(scroll)
 
-        ok_button = LiquidButton(self._translate("dialog.ok"), role="ghost", parent=dialog)
-        ok_button.setFixedSize(104, 56)
-        ok_button.clicked.connect(dialog.accept)
-
-        button_row = QHBoxLayout()
-        button_row.setContentsMargins(0, 0, 0, 0)
-        button_row.addStretch(1)
-        button_row.addWidget(ok_button)
-        button_row.addStretch(1)
-        layout.addLayout(button_row)
-
+        ok = StudioAction(self._translate("dialog.ok"), "check", accent=True)
+        ok.setMinimumWidth(94)
+        ok.setDefault(True)
+        ok.clicked.connect(dialog.accept)
+        layout.addWidget(ok, 0, Qt.AlignRight)
+        ok.setFocus()
         dialog.adjustSize()
-        dialog.exec()
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def log(self, message: str) -> None:
         self._raw_log_messages.append(message)
-        self.refresh_logs()
 
     def raw_log_messages(self) -> list[str]:
         return list(self._raw_log_messages)
 
     def localized_log_text(self) -> str:
-        return "\n".join(
-            localization_manager.normalize_status_message(message)
-            for message in self._raw_log_messages
-        )
-
-    def refresh_logs(self) -> None:
-        self._log_output.setPlainText(self.localized_log_text())
+        return "\n".join(localization_manager.normalize_status_message(message) for message in self._raw_log_messages)

@@ -10,12 +10,15 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 pytest.importorskip("PySide6")
 
 from app.ble import BleController, DeviceConnection
+from app.ble_drivers.base import DeviceState
+from app.ble_drivers.govee_h617a import GOVEE_ANSWER_UUID, GoveeH617ADriver
 from app.ble_routing import swap_primary
 
 
@@ -158,3 +161,33 @@ def test_swap_primary_helper_parks_the_old_primary_last() -> None:
     promoted, remaining = swap_primary(primary, mirrors, "EE:FF")
     assert promoted.address == "EE:FF"
     assert [m.address for m in remaining] == ["CC:DD", "AA:BB"]
+
+
+def test_new_primary_starts_readback_and_reuses_subscription_after_swapping_back():
+    old, new = _conn("AA:BB"), _conn("CC:DD")
+    controller, events = _controller(old, [new])
+    new.driver = GoveeH617ADriver()
+    notify = SimpleNamespace(uuid=GOVEE_ANSWER_UUID, properties=["notify"])
+    new.client.services = [SimpleNamespace(characteristics=[notify])]
+    new.client.start_notify = AsyncMock()
+    answers = iter([DeviceState(power=True, brightness=30), DeviceState(power=False, brightness=30)])
+
+    async def read():
+        assert events[-2][:2] == ("primary", new.address)
+        assert controller._client is new.client
+        return next(answers)
+
+    received = []
+    controller._query_device_state = read
+    controller._adopt_device_state = received.append
+
+    async def swap():
+        await controller._promote_mirror(new.address)
+        await controller._promote_mirror(old.address)
+        await controller._promote_mirror(new.address)
+
+    asyncio.run(swap())
+    new.client.start_notify.assert_awaited_once()
+    assert new.client.start_notify.await_args.args[0] is notify
+    assert [state.power for state in received] == [True, False]
+    assert not old.client.disconnected and not new.client.disconnected

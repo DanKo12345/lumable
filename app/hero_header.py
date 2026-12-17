@@ -1,47 +1,40 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtGui import QFont, QIcon
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSizePolicy, QWidget
 
 from app.constants import (
-    HERO_BUTTON_HEIGHT,
-    HERO_TITLE_SPACING,
-    LANGUAGE_MIN_WIDTH,
     MODE_BUTTON_HEIGHT,
     MODE_BUTTON_MIN_WIDTH,
     MODE_ROW_SPACING,
 )
 from app.quick_modes import QUICK_MODES
-from app.widgets import AuthorSignatureMark, LiquidButton, StaticPopupComboBox
+from app.widgets import AuthorSignatureMark, LiquidButton
+from app.widgets.settings_studio import SettingsCombo
+from app.widgets.studio_action import StudioAction
 
 
 def build_brand(host) -> QWidget:
-    """Brand block (title + Pro badge + subtitle) for the sidebar top."""
+    """App name and licence shortcut above the strip controls."""
     wrap = QWidget()
     wrap.setObjectName("brandBlock")
-    column = QVBoxLayout(wrap)
-    column.setContentsMargins(0, 0, 0, 0)
-    column.setSpacing(HERO_TITLE_SPACING)
-
-    top = QHBoxLayout()
-    top.setContentsMargins(0, 0, 0, 0)
-    top.setSpacing(5)
+    top = QHBoxLayout(wrap)
+    top.setContentsMargins(6, 4, 6, 2)
+    top.setSpacing(7)
+    logo = QLabel()
+    logo.setPixmap(QIcon(str(Path(__file__).parent / "assets" / "icon.png")).pixmap(28, 28))
+    top.addWidget(logo, 0, Qt.AlignVCenter)
     host.hero_title = QLabel(host._tr("hero.title"))
     host.hero_title.setObjectName("heroTitle")
     host.hero_title.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     host.hero_signature = AuthorSignatureMark(lambda: host._theme_tokens)
     host.hero_signature.clicked.connect(host._show_license_overlay)
-    top.addWidget(host.hero_title, 0, Qt.AlignBottom)
-    top.addWidget(host.hero_signature, 0, Qt.AlignTop)
+    top.addWidget(host.hero_title, 0, Qt.AlignVCenter)
     top.addStretch(1)
-    column.addLayout(top)
-
-    host.hero_subtitle = QLabel(host._tr("hero.subtitle"))
-    host.hero_subtitle.setObjectName("heroSubtitle")
-    host.hero_subtitle.setWordWrap(True)
-    host.hero_subtitle.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-    column.addWidget(host.hero_subtitle)
+    top.addWidget(host.hero_signature, 0, Qt.AlignVCenter)
     return wrap
 
 
@@ -49,6 +42,8 @@ class QuickModeRow(QWidget):
     def __init__(self, host) -> None:
         super().__init__()
         self._host = host
+        self._expanded = False
+        self._show_icons = False
         self._folded: set[LiquidButton] = set()
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setFixedHeight(MODE_BUTTON_HEIGHT + 7)
@@ -56,6 +51,24 @@ class QuickModeRow(QWidget):
         self.row.setContentsMargins(0, 7, 0, 0)
         self.row.setSpacing(MODE_ROW_SPACING)
         self.menu = QMenu(self)
+
+    def set_expanded(self, expanded: bool) -> None:
+        self._expanded = expanded
+        height = self._host._sz(62) if expanded else MODE_BUTTON_HEIGHT
+        self.setFixedHeight(height + 7)
+        for mode in QUICK_MODES:
+            button = self._host._mode_buttons[mode.key]
+            button.setFixedHeight(height)
+            button.set_tile_detail(mode.accent, f"{mode.brightness}%" if expanded else "")
+        self.refresh()
+
+    def _set_icons(self, show: bool) -> None:
+        if self._show_icons == show:
+            return
+        self._show_icons = show
+        icons = {"chill": "sunrise", "gaming": "orbit", "night": "moon", "rainbow": "color"}
+        for key, button in self._host._mode_buttons.items():
+            button.set_icon_kind(icons[key] if show else "")
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -72,18 +85,30 @@ class QuickModeRow(QWidget):
         for button in buttons:
             padding = 34 if button in custom else 20
             width = max(MODE_BUTTON_MIN_WIDTH, button.fontMetrics().horizontalAdvance(button.text()) + padding)
-            button.setFixedWidth(width)
             widths.append(width)
 
         remaining = self.width() - host.save_quick_mode_button.width()
         visible_count = len(buttons)
         required = sum(widths) + MODE_ROW_SPACING * visible_count
+        # Keep shortcuts visible before spending room on decorative icons.
+        self._set_icons(self._expanded and required + 32 * len(built_in) <= remaining)
+        if self._show_icons:
+            for index in range(len(built_in)):
+                widths[index] += 32
+                required += 32
         if required > remaining:
             remaining -= self.more_button.width() + MODE_ROW_SPACING
             while visible_count and required > remaining:
                 visible_count -= 1
                 required -= widths[visible_count] + MODE_ROW_SPACING
 
+        tiles = min(visible_count, len(built_in))
+        if self._expanded and tiles:
+            extra = max(0, remaining - required) // tiles
+            for index in range(tiles):
+                widths[index] += extra
+        for button, width in zip(buttons, widths, strict=True):
+            button.setFixedWidth(width)
         visible = set(buttons[:visible_count])
         self._folded = set(buttons[visible_count:])
         for button in [*built_in, *host._custom_mode_buttons]:
@@ -92,6 +117,9 @@ class QuickModeRow(QWidget):
         self.more_button.setToolTip(more)
         self.more_button.setAccessibleName(more)
         self.more_button.setVisible(bool(self._folded))
+        # Widths apply immediately; don't leave the previous x positions until
+        # the next event-loop turn when a shortcut folds or changes its name.
+        self.row.activate()
 
     def show_more(self) -> None:
         host = self._host
@@ -171,67 +199,16 @@ def _prepare_mode_button(button: LiquidButton) -> None:
 
 
 def build_chrome_controls(host) -> None:
-    """Create the app-settings controls (language / FPS / theme / about).
+    """Create the overview controls before applying translations and preferences."""
+    host.language_combo = SettingsCombo(host)
+    host.performance_combo = SettingsCombo(host)
+    host.motion_combo = SettingsCombo(host)
 
-    Widgets are stored on the host; the caller (Settings section) lays them out
-    as a labelled list.
-    """
-    host.language_combo = StaticPopupComboBox(lambda: host._theme_tokens, lambda: host._is_dark)
-    host.language_combo.setObjectName("languageCombo")
-    host.language_combo.setFixedHeight(HERO_BUTTON_HEIGHT)
-    host.language_combo.setFixedWidth(LANGUAGE_MIN_WIDTH)
-    language_font = host.language_combo.font()
-    language_font.setPointSize(10)
-    language_font.setWeight(QFont.Weight.DemiBold)
-    host.language_combo.setFont(language_font)
-
-    host.theme_button = host._button("", "ghost")
-    host.theme_button.setObjectName("themeButton")
-    host.theme_button.setCursor(Qt.PointingHandCursor)
-    host.theme_button.setFixedHeight(HERO_BUTTON_HEIGHT)
-    host.theme_button.setFixedWidth(LANGUAGE_MIN_WIDTH)
-    theme_font = host.theme_button.font()
-    theme_font.setPointSize(10)
-    theme_font.setWeight(QFont.Weight.DemiBold)
-    host.theme_button.setFont(theme_font)
-
-    host.performance_combo = StaticPopupComboBox(lambda: host._theme_tokens, lambda: host._is_dark)
-    host.performance_combo.setObjectName("languageCombo")
-    host.performance_combo.setFixedHeight(HERO_BUTTON_HEIGHT)
-    host.performance_combo.setFixedWidth(LANGUAGE_MIN_WIDTH)
-    performance_font = host.performance_combo.font()
-    performance_font.setPointSize(10)
-    performance_font.setWeight(QFont.Weight.DemiBold)
-    host.performance_combo.setFont(performance_font)
-
-    host.motion_combo = StaticPopupComboBox(lambda: host._theme_tokens, lambda: host._is_dark)
-    host.motion_combo.setObjectName("languageCombo")
-    host.motion_combo.setFixedHeight(HERO_BUTTON_HEIGHT)
-    host.motion_combo.setFixedWidth(LANGUAGE_MIN_WIDTH)
-    motion_font = host.motion_combo.font()
-    motion_font.setPointSize(10)
-    motion_font.setWeight(QFont.Weight.DemiBold)
-    host.motion_combo.setFont(motion_font)
-
-    host.about_button = host._button(host._tr("settings.about"), "ghost")
-    host.about_button.setObjectName("aboutButton")
-    host.about_button.setFixedHeight(HERO_BUTTON_HEIGHT)
-    host.about_button.setFixedWidth(LANGUAGE_MIN_WIDTH)
-    about_font = host.about_button.font()
-    about_font.setPointSize(10)
-    about_font.setWeight(QFont.Weight.DemiBold)
-    host.about_button.setFont(about_font)
+    host.about_button = StudioAction(host._tr("settings.about"))
     host.about_button.clicked.connect(host._show_about_overlay)
 
     # Moving a licence to another computer. A named action rather than a link
     # somebody finds afterwards: the slot is spent the moment a machine is wiped
     # without it, and nothing can hand it back after that.
-    host.transfer_license_button = host._button(host._tr("transfer.action"), "ghost")
-    host.transfer_license_button.setObjectName("transferLicenseButton")
-    host.transfer_license_button.setFixedHeight(HERO_BUTTON_HEIGHT)
-    host.transfer_license_button.setFixedWidth(LANGUAGE_MIN_WIDTH)
-    transfer_font = host.transfer_license_button.font()
-    transfer_font.setPointSize(10)
-    transfer_font.setWeight(QFont.Weight.DemiBold)
-    host.transfer_license_button.setFont(transfer_font)
+    host.transfer_license_button = StudioAction(host._tr("transfer.action"))
     host.transfer_license_button.clicked.connect(host._show_license_transfer)

@@ -18,16 +18,15 @@ class AuthorSignatureMark(QWidget):
         self.setMinimumHeight(28)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 3, 0, 0)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
         self.edition_label = QLabel()
         self.edition_label.setObjectName("authorEditionText")
         self.edition_label.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.edition_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.edition_label.setAlignment(Qt.AlignCenter)
 
-        layout.addWidget(self.edition_label, 0, Qt.AlignLeft | Qt.AlignTop)
-        layout.addStretch(1)
+        layout.addWidget(self.edition_label, 0, Qt.AlignCenter)
         self.refresh_text()
 
     def sizeHint(self) -> QSize:
@@ -54,7 +53,10 @@ class AuthorSignatureMark(QWidget):
         else:
             color = tokens.get("muted", "rgba(255,255,255,0.58)")
         weight = "600" if pro_enabled else "400"
-        self.edition_label.setStyleSheet(f"background: transparent; color: {color}; font-weight: {weight};")
+        self.edition_label.setStyleSheet(
+            f"background: {tokens.get('surface_soft', 'transparent')}; color: {color}; font-weight: {weight};"
+            "border-radius: 6px; padding: 3px 6px; font-size: 11px;"
+        )
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:

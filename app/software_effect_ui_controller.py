@@ -132,6 +132,14 @@ class SoftwareEffectUiController:
         # Only one owner drives the strip at a time — stop the others (screen
         # sync, music, DIY, sleep/sunrise timers).
         host.stop_streams(exclude=self)
+        # A queued colour or firmware preset must not take over after playback starts.
+        host._color_apply_debounce.stop()
+        host._effect_debounce.stop()
+        host._local_color_debounce.stop()
+        if host.effect_combo.currentData():
+            with host._suppress_signals():
+                host.effect_combo.setCurrentIndex(host.effect_combo.findData(0))
+            host._sync_effect_preview(reset_phase=True)
         # If the strip is off the colour stream wouldn't show — turn it on first.
         if not host.power_button.isChecked():
             host.power_button.setChecked(True)

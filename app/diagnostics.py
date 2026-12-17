@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import platform
 import re
+from collections import deque
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -411,7 +412,7 @@ def build_diagnostics_report(
     ]
     log_lines = [
         sanitize_report_text(localization_manager.normalize_status_message(str(message)))
-        for message in session_logs
+        for message in deque(session_logs, maxlen=80)
     ]
     history_lines = [
         _format_history_item(item)
@@ -466,7 +467,7 @@ def build_diagnostics_report(
     sections.extend(_scan_results_section(snapshot))
     sections.extend(_nearby_unknown_section(snapshot))
 
-    sections.extend(["", _t("session_logs_section"), *(log_lines[-80:] if log_lines else ["-"])])
+    sections.extend(["", _t("session_logs_section"), *(log_lines or ["-"])])
 
     if include_crashes:
         crashes = _read_recent_crash_logs()

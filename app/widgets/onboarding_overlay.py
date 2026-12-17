@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
@@ -20,13 +19,10 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor,
-    QImage,
-    QLinearGradient,
+    QIcon,
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
-    QRadialGradient,
 )
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
@@ -37,33 +33,33 @@ from PySide6.QtWidgets import (
 )
 
 from app.theme import qcolor_from_token, theme_manager
+from app.widgets.about_overlay import ICON_PATH
 from app.widgets.animation_helpers import motion_reduced, play_or_complete
-from app.widgets.liquid_button import LiquidButton
-from app.widgets.lucide_icon import lucide_renderer
-from app.widgets.profile_action_overlay import _ProfileActionPanel
 from app.widgets.scene_tile_grid import SceneTileData
+from app.widgets.settings_studio import StripBanner
+from app.widgets.studio_action import StudioAction
+from app.widgets.studio_dialog import StudioPanel, close_button
+from app.widgets.sync_controls import _glyph, _ink
 
-_INTRO_WIDTH = 620
+_INTRO_WIDTH = 574
 _INTRO_HEIGHT = 350
-_TIP_WIDTH = 390
-_TIP_HEIGHT = 214
-_SURFACE_MARGIN = 14
+_TIP_WIDTH = 218
+_TIP_HEIGHT = 292
+_SURFACE_MARGIN = 10
 _AUTOPLAY_MS = 5600
-_ASSETS = Path(__file__).resolve().parent.parent / "assets"
-_ICON_PATH = _ASSETS / "icon.png"
 
 
 class _Dots(QWidget):
     """Compact progress indicator shared by the automatic and manual tour."""
 
-    _SPACING = 16.0
+    _SPACING = 10.0
 
     def __init__(self, count: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._count = max(1, count)
         self._pos = 0.0
-        self.setFixedSize(int((self._count - 1) * self._SPACING + 20), 14)
+        self.setFixedSize(int((self._count - 1) * self._SPACING + 12), 14)
         self._anim = QPropertyAnimation(self, b"posValue", self)
         self._anim.setDuration(280)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
@@ -101,11 +97,11 @@ class _Dots(QWidget):
         muted.setAlpha(115)
         painter.setBrush(muted)
         for index in range(self._count):
-            painter.drawEllipse(QPointF(start_x + index * self._SPACING, cy), 3.2, 3.2)
+            painter.drawEllipse(QPointF(start_x + index * self._SPACING, cy), 2.5, 2.5)
 
         painter.setBrush(qcolor_from_token(palette["accent_start"]))
         active_x = start_x + self._pos * self._SPACING
-        painter.drawRoundedRect(QRectF(active_x - 8.0, cy - 3.6, 16.0, 7.2), 3.6, 3.6)
+        painter.drawRoundedRect(QRectF(active_x - 5.0, cy - 3, 10.0, 6), 3, 3)
 
 
 class OnboardingOverlay(QWidget):
@@ -135,7 +131,6 @@ class OnboardingOverlay(QWidget):
         self._watched_geometry_widgets: list[QWidget] = []
         self._spotlight_rect = QRectF()
         self._spotlight_alpha = 1.0
-        self._icon_cache: dict[str, QPixmap] = {}
         self._fade_anim: QPropertyAnimation | None = None
         self._panel_anim: QPropertyAnimation | None = None
         self._spot_anim = QPropertyAnimation(self, b"spotlightAlpha", self)
@@ -149,7 +144,9 @@ class OnboardingOverlay(QWidget):
         self._retired_demo_anims: list[QVariantAnimation] = []
         self._demo_saved: dict[str, Any] = {}
         self._initial_section = self._current_section_key()
+        self._initial_detail = getattr(getattr(parent, "settings_panel", None), "_detail", None)
         self._initial_scroll = self._body_scroll_value()
+        self._restore_journal = False
         self._autoplay_timer = QTimer(self)
         self._autoplay_timer.setSingleShot(True)
         self._autoplay_timer.timeout.connect(self._auto_next)
@@ -174,104 +171,93 @@ class OnboardingOverlay(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addStretch(1)
-        self._panel = _ProfileActionPanel(self, height=1)
+        self._panel = StudioPanel(self)
         layout.addWidget(self._panel, 0, Qt.AlignCenter)
         layout.addStretch(1)
 
-        panel_layout = QVBoxLayout(self._panel)
-        panel_layout.setContentsMargins(36, 22, 36, 24)
-        panel_layout.setSpacing(10)
-
-        self._intro_icon = QLabel(self._panel)
-        self._intro_icon.setObjectName("onboardIcon")
-        self._intro_icon.setFixedSize(68, 68)
-        self._intro_icon.setAlignment(Qt.AlignCenter)
-        self._intro_icon.setPixmap(self._icon_pixmap("app"))
-        panel_layout.addWidget(self._intro_icon, 0, Qt.AlignHCenter)
-
-        self._intro_title = QLabel(self._labels.get("welcome_title", "LumaBLE"), self._panel)
+        intro = QVBoxLayout(self._panel)
+        intro.setContentsMargins(22, 20, 22, 18)
+        intro.setSpacing(10)
+        banner = StripBanner()
+        banner.connected = True
+        banner.setFixedHeight(132)
+        brand = QHBoxLayout(banner)
+        brand.setContentsMargins(26, 0, 0, 0)
+        logo = QLabel()
+        logo.setPixmap(QIcon(str(ICON_PATH)).pixmap(72, 72))
+        brand.addWidget(logo)
+        brand.addStretch(1)
+        intro.addWidget(banner)
+        self._intro_title = QLabel(self._labels.get("welcome_title", "LumaBLE"))
         self._intro_title.setObjectName("onboardTitle")
-        self._intro_title.setAlignment(Qt.AlignCenter)
-        self._intro_title.setWordWrap(True)
-        panel_layout.addWidget(self._intro_title)
-
-        self._intro_body = QLabel(self._labels.get("welcome_body", ""), self._panel)
+        self._intro_body = QLabel(self._labels.get("welcome_body", ""))
         self._intro_body.setObjectName("onboardBody")
-        self._intro_body.setAlignment(Qt.AlignCenter)
-        self._intro_body.setWordWrap(True)
-        panel_layout.addWidget(self._intro_body)
-
-        self._intro_note = QLabel(self._labels.get("welcome_note", ""), self._panel)
+        self._intro_note = QLabel(self._labels.get("welcome_note", ""))
         self._intro_note.setObjectName("onboardNote")
-        self._intro_note.setAlignment(Qt.AlignCenter)
-        self._intro_note.setWordWrap(True)
-        panel_layout.addWidget(self._intro_note)
-        panel_layout.addStretch(1)
-
-        intro_actions = QHBoxLayout()
-        intro_actions.setSpacing(14)
-        self._later_button = LiquidButton(self._labels["skip"], "ghost", self._panel)
-        self._later_button.setMinimumHeight(44)
+        for label in (self._intro_title, self._intro_body, self._intro_note):
+            label.setWordWrap(True)
+            intro.addWidget(label)
+        intro.addStretch(1)
+        actions = QHBoxLayout()
+        self._later_button = StudioAction(self._labels["skip"])
         self._later_button.clicked.connect(self._finish)
-        self._tour_button = LiquidButton(self._labels["tour"], "accent", self._panel)
-        self._tour_button.setMinimumHeight(44)
+        self._tour_button = StudioAction(self._labels["tour"], "circle-play", accent=True)
         self._tour_button.clicked.connect(self._begin_tour)
-        intro_actions.addWidget(self._later_button, 1)
-        intro_actions.addWidget(self._tour_button, 2)
-        panel_layout.addLayout(intro_actions)
+        actions.addWidget(self._later_button)
+        actions.addStretch(1)
+        actions.addWidget(self._tour_button)
+        intro.addLayout(actions)
 
-        # Floating coach panel. It is not nested in the welcome panel: once the
-        # tour starts the real app needs to remain visible around it.
-        self._tip = _ProfileActionPanel(self, height=1)
+        # Keep the guide in the navigation rail, away from the live examples.
+        self._tip = StudioPanel(self)
         self._tip.hide()
-        tip_layout = QVBoxLayout(self._tip)
-        tip_layout.setContentsMargins(20, 16, 20, 16)
-        tip_layout.setSpacing(7)
-
-        tip_header = QHBoxLayout()
-        self._tip_icon = QLabel(self._tip)
-        self._tip_icon.setFixedSize(42, 42)
-        self._tip_icon.setAlignment(Qt.AlignCenter)
-        self._tip_title = QLabel("", self._tip)
-        self._tip_title.setObjectName("onboardTourTitle")
-        self._tip_title.setWordWrap(True)
-        self._tip_skip = LiquidButton(self._labels["skip"], "ghost", self._tip)
-        self._tip_skip.setFixedSize(92, 32)
-        self._tip_skip.clicked.connect(self._finish)
-        tip_header.addWidget(self._tip_icon)
-        tip_header.addWidget(self._tip_title, 1)
-        tip_header.addWidget(self._tip_skip)
-        tip_layout.addLayout(tip_header)
-
-        self._tip_body = QLabel("", self._tip)
-        self._tip_body.setObjectName("onboardTourBody")
-        self._tip_body.setWordWrap(True)
-        self._tip_body.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-        tip_layout.addWidget(self._tip_body)
-
-        self._demo_status = QLabel("", self._tip)
-        self._demo_status.setObjectName("onboardDemoStatus")
-        self._demo_status.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        column = QVBoxLayout(self._tip)
+        column.setContentsMargins(15, 10, 15, 14)
+        column.setSpacing(8)
+        head = QHBoxLayout()
+        self._dots = _Dots(len(self._tour_steps))
+        self._counter = QLabel()
+        self._counter.setObjectName("onboardNote")
+        self._tip_skip = close_button(self._finish)
+        self._tip_skip.setToolTip(self._labels["skip"])
+        head.addWidget(self._dots)
+        head.addWidget(self._counter)
+        head.addStretch(1)
+        head.addWidget(self._tip_skip)
+        column.addLayout(head)
+        self._tip_icon = QLabel()
+        self._tip_icon.setFixedSize(26, 26)
+        column.addWidget(self._tip_icon)
+        self._demo_status = QLabel()
+        self._demo_status.setObjectName("onboardNote")
+        self._demo_status.setWordWrap(True)
         self._demo_status.hide()
-        tip_layout.addWidget(self._demo_status)
-        tip_layout.addStretch(1)
+        column.addWidget(self._demo_status)
+        self._tip_title = QLabel()
+        self._tip_title.setObjectName("onboardTourTitle")
+        self._tip_body = QLabel()
+        self._tip_body.setObjectName("onboardTourBody")
+        for label in (self._tip_title, self._tip_body):
+            label.setWordWrap(True)
+            column.addWidget(label)
+        column.addStretch(1)
 
-        tip_footer = QHBoxLayout()
-        tip_footer.setSpacing(10)
-        self._tip_back = LiquidButton(self._labels["back"], "ghost", self._tip)
-        self._tip_back.setFixedSize(96, 36)
+        footer = QHBoxLayout()
+        footer.setSpacing(4)
+        self._tip_back = StudioAction("", "chevron-left")
+        self._tip_back.setAccessibleName(self._labels["back"])
+        self._tip_back.setToolTip(self._labels["back"])
         self._tip_back.clicked.connect(self._manual_prev)
-        self._dots = _Dots(len(self._tour_steps), self._tip)
-        self._tip_next = LiquidButton(self._labels["next"], "accent", self._tip)
-        self._tip_next.setFixedSize(118, 36)
+        self._play = StudioAction("", "pause")
+        self._play.clicked.connect(self._toggle_autoplay)
+        self._tip_next = StudioAction(self._labels["next"], accent=True)
+        self._tip_next.setMinimumWidth(84)
         self._tip_next.clicked.connect(self._manual_next)
-        tip_footer.addWidget(self._tip_back)
-        tip_footer.addStretch(1)
-        tip_footer.addWidget(self._dots)
-        tip_footer.addSpacing(10)
-        tip_footer.addWidget(self._tip_next)
-        tip_layout.addLayout(tip_footer)
-
+        footer.addWidget(self._tip_back)
+        footer.addWidget(self._play)
+        footer.addStretch(1)
+        footer.addWidget(self._tip_next)
+        column.addLayout(footer)
         self._resize_surfaces()
 
     # ── tour navigation ───────────────────────────────────────────────
@@ -280,7 +266,7 @@ class OnboardingOverlay(QWidget):
             self._finish()
             return
         self._touring = True
-        self._autoplay = True
+        self._set_autoplay(True)
         self._panel.hide()
         self._tip.show()
         self._go_tour_step(0)
@@ -292,21 +278,29 @@ class OnboardingOverlay(QWidget):
             return
         self._manual_next()
 
-    def _prev(self) -> None:
-        if self._touring:
-            self._manual_prev()
+    def _set_autoplay(self, enabled: bool) -> None:
+        self._autoplay = enabled
+        self._autoplay_timer.stop()
+        self._play.icon_name = "pause" if enabled else "circle-play"
+        label = self._labels["pause" if enabled else "resume"]
+        self._play.setToolTip(label)
+        self._play.setAccessibleName(label)
+        self._play.update()
+
+    def _toggle_autoplay(self) -> None:
+        self._set_autoplay(not self._autoplay)
+        if self._autoplay:
+            self._schedule_advance()
 
     def _manual_next(self) -> None:
-        self._autoplay = False
-        self._autoplay_timer.stop()
+        self._set_autoplay(False)
         if self._tour_index >= len(self._tour_steps) - 1:
             self._finish()
             return
         self._go_tour_step(self._tour_index + 1)
 
     def _manual_prev(self) -> None:
-        self._autoplay = False
-        self._autoplay_timer.stop()
+        self._set_autoplay(False)
         if self._tour_index <= 0:
             return
         self._go_tour_step(self._tour_index - 1)
@@ -327,9 +321,10 @@ class OnboardingOverlay(QWidget):
         self._autoplay_timer.stop()
         self._tour_index = index
         step = self._tour_steps[index]
-        self._tip_icon.setPixmap(self._icon_pixmap(str(step.get("icon", ""))).scaled(
-            42, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation
-        ))
+        self._counter.setText(f"{index + 1} / {len(self._tour_steps)}")
+        self._play.setVisible(index < len(self._tour_steps) - 1)
+        self._tip_icon.setPixmap(_glyph(step["icon"], 23, self.devicePixelRatioF(), _ink("accent_start").rgba()))
+        self._demo_status.setVisible(step.get("demo") == "connected")
         self._tip_title.setText(str(step.get("title", "")))
         self._tip_body.setText(str(step.get("body", "")))
         self._tip_next.setText(
@@ -338,9 +333,18 @@ class OnboardingOverlay(QWidget):
         self._tip_back.setEnabled(index > 0)
         self._dots.set_current(index, animate=not motion_reduced())
         self.setAccessibleName(str(step.get("title", "")))
-        self._demo_status.hide()
-        self._demo_status.clear()
+        self._position_tip()
+        parent = self.parentWidget()
+        tabs = getattr(parent, "automations_tabs", None)
+        if step.get("target") == "automations_rules_card" and tabs and tabs.current_key() == "journal":
+            self._restore_journal = True
+            parent._automation_ui.show_tab("rules")
+        elif self._restore_journal:
+            self._restore_journal = False
+            parent._automation_ui.show_tab("journal")
         self.sectionRequested.emit(str(step.get("section", "color")))
+        if step.get("target") in ("device_card", "diagnostics_card"):
+            parent.settings_panel.open_detail("devices" if step["target"] == "device_card" else "diagnostics")
         QTimer.singleShot(0, self, self._settle_tour_step)
 
     def _settle_tour_step(self) -> None:
@@ -467,15 +471,16 @@ class OnboardingOverlay(QWidget):
         self._position_tip()
         step = self._tour_steps[self._tour_index]
         self._start_demo(str(step.get("demo", "")))
-        if self._autoplay and self._tour_index < len(self._tour_steps) - 1:
-            index = self._tour_index
-            if self._demo_anim is not None and self._demo_anim.state() == QAbstractAnimation.Running:
-                self._demo_anim.finished.connect(lambda: self._arm_autoplay(index))
-            else:
-                self._arm_autoplay(index)
+        self._schedule_advance()
 
-    def _arm_autoplay(self, index: int) -> None:
-        if self._touring and self._autoplay and self._tour_index == index:
+    def _schedule_advance(self) -> None:
+        if not self._touring or not self._autoplay or self._tour_index >= len(self._tour_steps) - 1:
+            return
+        if self._demo_anim is not None and self._demo_anim.state() == QAbstractAnimation.Running:
+            if not self._demo_saved.get("advance_hook"):
+                self._demo_saved["advance_hook"] = True
+                self._demo_anim.finished.connect(self._schedule_advance)
+        else:
             self._autoplay_timer.start(_AUTOPLAY_MS)
 
     def _scroll_target_into_view(self, *, animate: bool = True) -> None:
@@ -495,7 +500,9 @@ class OnboardingOverlay(QWidget):
         raw = self._raw_target_rect()
         viewport_top = self.mapFromGlobal(scroll.viewport().mapToGlobal(QPoint(0, 0))).y()
         content_top = bar.value() + raw.top() - viewport_top
-        wanted = content_top - max(18, (scroll.viewport().height() - raw.height()) // 2)
+        # A near-full-height card may not have room for a fixed top inset.
+        gap = scroll.viewport().height() - raw.height()
+        wanted = content_top - (18 if gap < 0 else gap // 2)
         wanted = max(bar.minimum(), min(bar.maximum(), wanted))
         if self._follow_bar is not bar:
             if self._follow_bar is not None:
@@ -538,12 +545,28 @@ class OnboardingOverlay(QWidget):
     def _position_tip(self) -> None:
         if not self._touring or not self._tip.isVisible():
             return
-        margin = _SURFACE_MARGIN
-        bounds = QRectF(margin, margin, max(0, self.width() - margin * 2), max(0, self.height() - margin * 2))
-        # Keep the controls in one place throughout the tour. Moving the coach
-        # to whichever corner overlaps least made the pointer chase Next up and
-        # down the window after every step.
-        self._tip.move(round(bounds.left()), round(bounds.top()))
+        remote = getattr(self.parentWidget(), "strip_remote", None)
+        top = _SURFACE_MARGIN
+        if remote is not None and remote.isVisible():
+            top = remote.mapTo(self.parentWidget(), QPoint(0, remote.height())).y() + 16
+        available = self.height() - top - _SURFACE_MARGIN
+        scroll = getattr(self.parentWidget(), "body_scroll", None)
+        width = _TIP_WIDTH
+        if scroll is not None:
+            viewport = scroll.viewport()
+            edge = viewport.mapTo(self.parentWidget(), QPoint()).x()
+            width = max(188, min(width, edge - _SURFACE_MARGIN - 12))
+        compact = available < 310
+        pad = 9 if compact else 15
+        column = self._tip.layout()
+        column.setContentsMargins(pad, 4 if compact else 10, pad, 6 if compact else 14)
+        column.setSpacing(3 if compact else 8)
+        self._tip_icon.setVisible(not compact and self._demo_status.isHidden())
+        self._tip.setFixedWidth(width)
+        self._tip_body.setStyleSheet("font-size: 12px;" if compact else "")
+        needed = column.totalHeightForWidth(width)
+        self._tip.setFixedHeight(min(available, max(_TIP_HEIGHT, needed)))
+        self._tip.move(_SURFACE_MARGIN, top)
 
     # ── visual-only demonstrations ───────────────────────────────────
     def _start_demo(self, kind: str) -> None:
@@ -628,7 +651,7 @@ class OnboardingOverlay(QWidget):
                 widget.setText(text)
         preview = self._demo_saved.get("preview")
         if preview is not None:
-            preview.set_color(QColor(*current[:3]))
+            self.parentWidget()._update_preview()
             preview.set_brightness(current[3])
 
     def _start_scene_demo(self) -> None:
@@ -899,21 +922,9 @@ class OnboardingOverlay(QWidget):
         )
 
     def _start_connection_demo(self) -> None:
-        parent = self.parentWidget()
-        dot = getattr(parent, "device_status_dot", None) if parent is not None else None
-        status = getattr(parent, "device_status", None) if parent is not None else None
-        hint = getattr(parent, "device_status_hint", None) if parent is not None else None
-        self._demo_saved = {
-            "kind": "connected",
-            "dot": dot,
-            "dot_style": dot.styleSheet() if dot is not None else "",
-            "status": status,
-            "status_text": status.text() if status is not None else "",
-            "hint": hint,
-            "hint_text": hint.text() if hint is not None else "",
-            "hint_visible": hint.isVisible() if hint is not None else False,
-            "hint_wanted": getattr(parent, "_status_hint_wanted", True) if parent is not None else True,
-        }
+        # Never borrow the real remote: its connection can change mid-tour.
+        self._demo_saved = {"kind": "connected"}
+        self._apply_connection_demo(0)
         self._demo_anim = QVariantAnimation(self)
         self._demo_anim.setStartValue(0.0)
         self._demo_anim.setEndValue(1.0)
@@ -926,32 +937,16 @@ class OnboardingOverlay(QWidget):
             play_or_complete(self._demo_anim)
 
     def _apply_connection_demo(self, progress: Any) -> None:
+        if self._demo_saved.get("kind") != "connected":
+            return
         amount = float(progress)
-        palette = theme_manager.palette
-        if amount < 0.28:
-            color = "#707783"
+        if amount < .28:
             status_key = "demo_status_disconnected"
-        elif amount < 0.62:
-            color = "#f5b94a"
+        elif amount < .62:
             status_key = "demo_status_searching"
         else:
-            color = palette["success_start"]
             status_key = "demo_status_connected"
-        dot = self._demo_saved.get("dot")
-        if dot is not None:
-            dot.setStyleSheet(f"background: {color}; border-radius: {max(1, dot.width() // 2)}px;")
-        status = self._demo_saved.get("status")
-        if status is not None:
-            status.setText(str(self._labels.get(status_key, "")))
-        hint = self._demo_saved.get("hint")
-        if hint is not None:
-            hint.setText(str(self._labels.get("demo_strip_name", "")))
-            parent = self.parentWidget()
-            show_hint = getattr(parent, "_set_status_hint_visible", None) if parent is not None else None
-            if callable(show_hint):
-                show_hint(True)
-            else:
-                hint.show()
+        self._demo_status.setText(f"{self._labels['demo_strip_name']}  ·  {self._labels[status_key]}")
 
     def _restore_demo(self) -> None:
         if self._demo_anim is not None:
@@ -966,8 +961,6 @@ class OnboardingOverlay(QWidget):
         if callable(restore):
             restore()
         self._demo_saved = {}
-        self._demo_status.hide()
-        self._demo_status.clear()
 
     def _restore_color_demo(self) -> None:
         for slider, value in zip(self._demo_saved["sliders"], self._demo_saved["values"], strict=True):
@@ -987,6 +980,7 @@ class OnboardingOverlay(QWidget):
                 widget.setText(text)
         preview = self._demo_saved.get("preview")
         if preview is not None:
+            self.parentWidget()._update_preview()
             preview.set_color(self._demo_saved["preview_color"])
             preview.set_brightness(self._demo_saved["preview_brightness"])
 
@@ -1050,24 +1044,6 @@ class OnboardingOverlay(QWidget):
         hint.setStyleSheet(self._demo_saved["style"])
         hint.setVisible(self._demo_saved["visible"])
 
-    def _restore_connected_demo(self) -> None:
-        dot = self._demo_saved.get("dot")
-        if dot is not None:
-            dot.setStyleSheet(self._demo_saved["dot_style"])
-        status = self._demo_saved.get("status")
-        if status is not None:
-            status.setText(self._demo_saved["status_text"])
-        hint = self._demo_saved.get("hint")
-        if hint is None:
-            return
-        hint.setText(self._demo_saved["hint_text"])
-        parent = self.parentWidget()
-        show_hint = getattr(parent, "_set_status_hint_visible", None) if parent is not None else None
-        if callable(show_hint):
-            show_hint(self._demo_saved["hint_wanted"])
-        else:
-            hint.setVisible(self._demo_saved["hint_visible"])
-
     # ── lifecycle ─────────────────────────────────────────────────────
     def open(self) -> None:
         parent = self.parentWidget()
@@ -1110,6 +1086,7 @@ class OnboardingOverlay(QWidget):
         self._opacity_effect = None
 
     def _finish(self) -> None:
+        self._geometry_timer.stop()
         self._autoplay_timer.stop()
         self._spot_anim.stop()
         if self._scroll_anim is not None:
@@ -1130,8 +1107,13 @@ class OnboardingOverlay(QWidget):
         self._watched_geometry_widgets = []
         if parent is not None:
             parent.removeEventFilter(self)
+            if self._restore_journal:
+                parent._automation_ui.show_tab("journal")
+                self._restore_journal = False
             if self._touring and self._initial_section:
                 self.sectionRequested.emit(self._initial_section)
+                if self._initial_section == "settings" and self._initial_detail:
+                    parent.settings_panel.open_detail(self._initial_detail)
                 scroll = getattr(parent, "body_scroll", None)
                 if scroll is not None:
                     QTimer.singleShot(
@@ -1139,6 +1121,7 @@ class OnboardingOverlay(QWidget):
                         scroll,
                         lambda: scroll.verticalScrollBar().setValue(self._initial_scroll),
                     )
+        self._touring = False
         self.hide()
         self.finished.emit()
         self.deleteLater()
@@ -1162,9 +1145,6 @@ class OnboardingOverlay(QWidget):
         intro_width = max(360, min(_INTRO_WIDTH, self.width() - _SURFACE_MARGIN * 2))
         intro_height = max(300, min(_INTRO_HEIGHT, self.height() - _SURFACE_MARGIN * 2))
         self._panel.setFixedSize(intro_width, intro_height)
-        tip_width = max(340, min(_TIP_WIDTH, self.width() - _SURFACE_MARGIN * 2))
-        tip_height = max(196, min(_TIP_HEIGHT, self.height() - _SURFACE_MARGIN * 2))
-        self._tip.setFixedSize(tip_width, tip_height)
         self._position_tip()
 
     def keyPressEvent(self, event) -> None:
@@ -1182,8 +1162,7 @@ class OnboardingOverlay(QWidget):
     def mousePressEvent(self, event) -> None:
         # Once the user takes control, the tour must stop moving underneath them.
         if self._touring:
-            self._autoplay = False
-            self._autoplay_timer.stop()
+            self._set_autoplay(False)
         super().mousePressEvent(event)
 
     def eventFilter(self, watched, event) -> bool:
@@ -1201,6 +1180,11 @@ class OnboardingOverlay(QWidget):
                 # geometry every frame instead of clearing and rediscovering the
                 # spotlight, which would make the outline flash during reveal.
                 self._sync_spotlight_to_target()
+                # A late layout pass can push the newly expanded row outside
+                # the viewport. Recenter once the row stops growing.
+                if self._spotlight_rect.isEmpty() and not self._tracking_scroll:
+                    self._geometry_animate_scroll = False
+                    self._geometry_timer.start()
                 return super().eventFilter(watched, event)
             # A section can continue moving after it becomes visible: the live
             # preview expands when leaving Settings, for example. Keep the frame
@@ -1248,105 +1232,22 @@ class OnboardingOverlay(QWidget):
         painter.setBrush(Qt.NoBrush)
         painter.drawRoundedRect(focus_rect, 12, 12)
 
-    # ── icons ─────────────────────────────────────────────────────────
-    def _icon_pixmap(self, kind: str) -> QPixmap:
-        cached = self._icon_cache.get(kind)
-        if cached is not None:
-            return cached
-        palette = theme_manager.palette
-        accent = qcolor_from_token(palette["accent_start"])
-        accent_end = qcolor_from_token(palette["accent_end"])
-        size = 64
-        pixmap = QPixmap(size, size)
-        pixmap.fill(Qt.transparent)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.Antialiasing)
-        cx = cy = size / 2.0
-
-        glow_color = qcolor_from_token(palette["success_start"]) if kind == "check" else accent
-        glow = QRadialGradient(cx, cy, 30.0)
-        glow.setColorAt(0.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 120))
-        glow.setColorAt(0.6, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 40))
-        glow.setColorAt(1.0, QColor(glow_color.red(), glow_color.green(), glow_color.blue(), 0))
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(glow)
-        painter.drawEllipse(QPointF(cx, cy), 30.0, 30.0)
-
-        if kind == "app":
-            app_pixmap = QPixmap(str(_ICON_PATH))
-            if not app_pixmap.isNull():
-                scaled = app_pixmap.scaled(42, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                painter.drawPixmap(int(cx - scaled.width() / 2), int(cy - scaled.height() / 2), scaled)
-        elif kind == "sparkle":
-            fill = QLinearGradient(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0)
-            fill.setColorAt(0.0, accent)
-            fill.setColorAt(1.0, accent_end)
-            painter.setBrush(fill)
-            self._draw_sparkle(painter, cx - 4.0, cy, 15.0)
-            self._draw_sparkle(painter, cx + 11.0, cy - 11.0, 6.0)
-        elif kind == "check":
-            pen = QPen(qcolor_from_token(palette["success_start"]), 5.0)
-            pen.setCapStyle(Qt.RoundCap)
-            pen.setJoinStyle(Qt.RoundJoin)
-            painter.setPen(pen)
-            painter.setBrush(Qt.NoBrush)
-            path = QPainterPath()
-            path.moveTo(cx - 12.0, cy + 1.0)
-            path.lineTo(cx - 3.0, cy + 10.0)
-            path.lineTo(cx + 13.0, cy - 10.0)
-            painter.drawPath(path)
-        else:
-            glyph = self._lucide_glyph(kind, 34, accent)
-            if glyph is not None:
-                painter.drawPixmap(int(cx - glyph.width() / 2), int(cy - glyph.height() / 2), glyph)
-        painter.end()
-        self._icon_cache[kind] = pixmap
-        return pixmap
-
-    @staticmethod
-    def _draw_sparkle(painter: QPainter, cx: float, cy: float, size: float) -> None:
-        waist = size * 0.32
-        path = QPainterPath()
-        path.moveTo(cx, cy - size)
-        path.cubicTo(cx + waist, cy - waist, cx + waist, cy - waist, cx + size, cy)
-        path.cubicTo(cx + waist, cy + waist, cx + waist, cy + waist, cx, cy + size)
-        path.cubicTo(cx - waist, cy + waist, cx - waist, cy + waist, cx - size, cy)
-        path.cubicTo(cx - waist, cy - waist, cx - waist, cy - waist, cx, cy - size)
-        painter.drawPath(path)
-
-    @staticmethod
-    def _lucide_glyph(name: str, size: int, color: QColor) -> QPixmap | None:
-        if not str(name).strip():
-            return None
-        renderer = lucide_renderer(name)
-        glyph = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
-        glyph.fill(Qt.transparent)
-        glyph_painter = QPainter(glyph)
-        glyph_painter.setRenderHint(QPainter.Antialiasing)
-        renderer.render(glyph_painter, QRectF(0, 0, size, size))
-        glyph_painter.end()
-        tint = QImage(glyph.size(), QImage.Format_ARGB32_Premultiplied)
-        tint.fill(Qt.transparent)
-        tint_painter = QPainter(tint)
-        tint_painter.fillRect(tint.rect(), color)
-        tint_painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-        tint_painter.drawImage(0, 0, glyph)
-        tint_painter.end()
-        return QPixmap.fromImage(tint)
-
     def _apply_style(self) -> None:
         palette = theme_manager.palette
         self.setStyleSheet(
             f"""
+            #onboardTitle, #onboardBody, #onboardNote, #onboardTourTitle, #onboardTourBody {{
+                font-family: "Segoe UI";
+            }}
             #onboardTitle {{
                 color: {palette["text"]};
                 font-size: 24px;
-                font-weight: 800;
+                font-weight: 600;
             }}
             #onboardBody {{
                 color: {palette["text_soft"]};
                 font-size: 14px;
-                font-weight: 500;
+                font-weight: 400;
             }}
             #onboardNote {{
                 color: {palette["muted"]};
@@ -1356,17 +1257,12 @@ class OnboardingOverlay(QWidget):
             #onboardTourTitle {{
                 color: {palette["text"]};
                 font-size: 17px;
-                font-weight: 800;
+                font-weight: 600;
             }}
             #onboardTourBody {{
                 color: {palette["text_soft"]};
-                font-size: 12.5px;
-                font-weight: 500;
-            }}
-            #onboardDemoStatus {{
-                color: {palette["text"]};
-                font-size: 12px;
-                font-weight: 700;
+                font-size: 13px;
+                font-weight: 400;
             }}
             """
         )

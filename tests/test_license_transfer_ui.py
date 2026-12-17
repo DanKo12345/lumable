@@ -214,7 +214,7 @@ def test_the_action_is_a_row_in_settings() -> None:
     """Not a link in the corner of an overlay. The slot is spent the moment a
     machine is wiped without it, and nothing can hand it back afterwards, so it
     has to be somewhere a person would look before that happens."""
-    layout = (ROOT / "app" / "main_layout.py").read_text(encoding="utf-8")
+    layout = (ROOT / "app" / "panels" / "settings_panel.py").read_text(encoding="utf-8")
 
     assert '"transfer.row"' in layout
     assert "host.transfer_license_button" in layout

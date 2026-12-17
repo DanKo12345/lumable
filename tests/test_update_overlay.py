@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QScrollArea, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QTextEdit, QWidget
 
 from app.widgets.update_overlay import UpdateOverlay, release_notes_plain_text
 
@@ -45,15 +44,12 @@ def test_skip_requested_carries_the_exact_version_from_the_window() -> None:
 def test_release_notes_are_plain_text_and_length_capped() -> None:
     QApplication.instance() or QApplication([])
     parent = QWidget()
-    overlay = _overlay(parent)
-
-    notes = overlay.findChild(QLabel, "updateBody")
+    labels = dict(_LABELS, notes="x" * (UpdateOverlay.NOTES_LIMIT + 10))
+    overlay = UpdateOverlay(labels, "0.3.5-beta", parent)
+    notes = overlay.findChild(QTextEdit, "updateBody")
     assert notes is not None
-    # GitHub body is external text: never interpreted as HTML, never unbounded.
-    assert notes.textFormat() == Qt.PlainText
-    assert len(notes.text()) <= UpdateOverlay.NOTES_LIMIT + 1  # +1 for the ellipsis
-    # Long notes get a bounded, scrollable area.
-    assert overlay.findChild(QScrollArea, "updateNotesScroll") is not None
+    assert notes.isReadOnly() and not notes.acceptRichText()
+    assert len(notes.toPlainText()) == UpdateOverlay.NOTES_LIMIT
     parent.deleteLater()
 
 
@@ -85,10 +81,13 @@ def test_update_overlay_never_interprets_cleaned_release_notes_as_rich_text() ->
     labels["notes"] = "<h1>Title</h1><p>Text<br>Next line</p>"
     overlay = UpdateOverlay(labels, "0.3.5-beta", parent)
 
-    notes = overlay.findChild(QLabel, "updateBody")
+    notes = overlay.findChild(QTextEdit, "updateBody")
     assert notes is not None
-    assert notes.text() == "Title\n\nText\nNext line"
-    assert notes.textFormat() == Qt.PlainText
+    assert notes.toPlainText() == "Title\nText\nNext line"
+    labels["notes"] = "&lt;img src='https://example.invalid'&gt;"
+    overlay = UpdateOverlay(labels, "0.3.5-beta", parent)
+    notes = overlay.findChild(QTextEdit, "updateBody")
+    assert notes.toPlainText() == "<img src='https://example.invalid'>"
     parent.deleteLater()
 
 
@@ -105,16 +104,61 @@ def test_release_title_is_length_capped() -> None:
     parent.deleteLater()
 
 
-def test_short_notes_use_no_scroll_area() -> None:
+def test_short_notes_need_no_scrolling() -> None:
     QApplication.instance() or QApplication([])
     parent = QWidget()
     labels = dict(_LABELS)
     labels["notes"] = "One short line."
     overlay = UpdateOverlay(labels, "0.3.5-beta", parent)
 
-    # Short notes render inline — no empty 140px scroll area.
-    assert overlay.findChild(QLabel, "updateBody") is not None
-    assert overlay.findChild(QScrollArea, "updateNotesScroll") is None
+    parent.show()
+    overlay.open()
+    QApplication.processEvents()
+    body = overlay.findChild(QTextEdit, "updateBody")
+    assert body.verticalScrollBar().maximum() == 0
+    parent.deleteLater()
+
+
+def test_realistic_release_shows_every_section_and_no_duplicate_title() -> None:
+    app = QApplication.instance() or QApplication([])
+    parent = QWidget()
+    parent.resize(810, 410)
+    parent.show()
+    labels = dict(
+        _LABELS,
+        release="LumaBLE 0.4.7 (beta)",
+        current_version="0.4.6",
+        latest_version="0.4.7-beta",
+        current_stage="beta",
+        beta="beta",
+    )
+    labels["notes"] = (
+        "## LumaBLE 0.4.7 (beta)\n\n### Added\n\n"
+        + "- Check my strip\n" * 50
+        + "\n### Changed\n\n- Screen Sync\n\n### Fixed\n\n- Bluetooth\n\nWindows 10/11."
+    )
+    overlay = UpdateOverlay(labels, "0.4.7-beta", parent)
+    overlay.open()
+    app.processEvents()
+    body = overlay.findChild(QTextEdit, "updateBody")
+    assert body.toPlainText().startswith("Added")
+    assert "Changed" in body.toPlainText() and "Fixed" in body.toPlainText()
+    assert body.toPlainText().endswith("Windows 10/11.")
+    assert overlay.findChild(QLabel, "updateRelease").text() == "What's new"
+    assert [w.text() for w in overlay.findChildren(QLabel, "updateVersionValue")] == ["0.4.6", "0.4.7"]
+    assert [w.text() for w in overlay.findChildren(QLabel, "updateStage")] == ["Beta", "Beta"]
+    assert body.verticalScrollBar().maximum() > 0
+    body.verticalScrollBar().setValue(body.verticalScrollBar().maximum())
+    assert body.horizontalScrollBar().maximum() == 0
+    parent.deleteLater()
+
+
+def test_stable_target_does_not_inherit_the_installed_beta_label() -> None:
+    QApplication.instance() or QApplication([])
+    parent = QWidget()
+    labels = dict(_LABELS, current_stage="beta", latest_version="0.3.5")
+    overlay = UpdateOverlay(labels, "0.3.5", parent)
+    assert [w.text() for w in overlay.findChildren(QLabel, "updateStage")] == ["Beta"]
     parent.deleteLater()
 
 
@@ -125,6 +169,8 @@ def test_short_window_keeps_header_and_actions_inside_panel() -> None:
     parent.show()
     overlay = _overlay(parent)
     overlay.open()
+    start = overlay._panel_anim.startValue()
+    assert start.y() + overlay._panel.height() <= overlay.height()
     QTest.qWait(240)
 
     panel = overlay._panel

@@ -348,17 +348,17 @@ def test_leaving_the_page_while_music_reacts_stops_only_the_meters(window):
 
 
 def test_the_check_neither_adds_a_card_nor_makes_this_one_taller(window):
-    from app.widgets import GlassCard
+    from app.panels.music_panel import MusicStudio
 
     page = window._nav_pages["music"]
-    cards = page.findChildren(GlassCard)
+    assert page.findChildren(MusicStudio) == [window.music_card]
     idle = window.music_card.sizeHint().height()
     _press_check(window)
     _until(lambda: window._music_ui._music.meter_reading().captured_at > 0)
     QApplication.instance().processEvents()
-    assert page.findChildren(GlassCard) == cards
+    assert page.findChildren(MusicStudio) == [window.music_card]
     assert window.music_card.sizeHint().height() == idle
-    assert window.music_colors_label.height() == window.music_reaction_label.height()
+    assert window.music_wave.isVisible() and window.music_profiles.isVisible()
 
 
 # ── review follow-ups ─────────────────────────────────────────────────
@@ -390,6 +390,42 @@ def test_a_restart_that_cannot_stop_the_old_capture_says_so(monkeypatch):
     finally:
         let_go.set()
         controller.stop()
+
+
+def test_music_survives_automatic_power_on(window, monkeypatch):
+    ui = window._music_ui
+    was_on = window.power_button.isChecked()
+    monkeypatch.setattr(window, "_is_connected", False)
+    monkeypatch.setattr(window, "_remember_power_setting", lambda enabled: None)
+    monkeypatch.setattr(window._ble, "set_color_stream", lambda *rgb: None)
+    window.power_button.setChecked(False)
+    try:
+        ui._start()
+        assert window.power_button.isChecked()
+        assert ui._music.owns_output()
+        assert ui._music.owners() == {OWNER_OUTPUT}
+    finally:
+        ui._stop()
+        window.power_button.setChecked(was_on)
+
+
+def test_busy_device_cannot_start_output_check_or_calibration(window, monkeypatch):
+    ui = window._music_ui
+    errors = []
+    monkeypatch.setattr(ui._music, "_thread", threading.current_thread())
+    ui._music._stop.set()
+    monkeypatch.setattr(window, "_show_error", errors.append)
+    monkeypatch.setattr(window, "_toggle_power", lambda: pytest.fail("unexpected power command"))
+    monkeypatch.setattr(window.power_button, "isChecked", lambda: False)
+    ui._start()
+    assert not window.music_toggle_button.isChecked()
+    assert not ui._music.owns_output()
+    ui._start_sound_check()
+    assert ui._check_deadline is None
+    monkeypatch.setattr(ui, "_source", "mic")
+    ui._start_calibration()
+    assert ui._calibration is None
+    assert len(errors) == 3
 
 
 def test_the_combined_mode_leaves_the_music_controls_live(window, monkeypatch):
@@ -522,26 +558,18 @@ def test_a_slider_without_a_live_level_paints_exactly_as_before():
     assert render(used) == render(plain), "a slider without a live level no longer paints as before"
 
 
-# ── a swatch never touches its meter ──────────────────────────────────
-@pytest.mark.parametrize("scale", [0.78, 0.85, 0.9, 1.0, 1.1])  # the whole range resolve_ui_scale allows
-def test_a_band_meter_keeps_a_clear_gap_below_its_swatch_at_every_ui_scale(scale):
-    from app.panels.music_panel import _band_row_margins
-
-    def sz(value):
-        return max(1, round(value * scale))
-
-    top, bottom, thickness = _band_row_margins(sz)
-    assert top >= 0
-    assert top + bottom == 2 * sz(4), "the band row changed height"
-    assert bottom - thickness >= 4, "the swatch touches its meter"
-
-
-def test_the_swatches_clear_their_meters_in_the_window(window):
+def test_the_swatches_clear_their_inline_meters_in_the_window(window):
     for band in ("bass", "mid", "treble"):
         swatch = getattr(window, f"music_{band}_swatch")
         meter = window.music_band_meters[band]
-        assert meter.geometry().top() - swatch.geometry().bottom() - 1 >= 4, f"the {band} swatch touches its meter"
-        assert swatch.parentWidget().height() == window._sz(32) + 2 * window._sz(4), "the band row changed height"
+        caption = window.music_band_captions[band]
+        assert swatch.geometry().right() < caption.geometry().left()
+        if meter.geometry().top() > swatch.geometry().bottom():
+            assert meter.geometry().top() - swatch.geometry().bottom() >= 4
+        else:
+            assert meter.geometry().left() - caption.geometry().right() >= 4
+            assert abs(meter.geometry().center().y() - swatch.geometry().center().y()) <= 1
+        assert meter.width() > 0
 
 
 # ── lines as long as the band is bright ───────────────────────────────
@@ -758,15 +786,12 @@ def test_the_calibrate_button_keeps_one_width_in_every_language_at_the_largest_s
             for key in ("music.calibrate", "music.calibrate_cancel"):
                 assert button.fontMetrics().horizontalAdvance(made._tr(key)) <= button.width(), f"{code}: {key} is cut"
             card = made.music_card
-            assert made.music_gate_slider.width() == made.music_speed_slider.width(), (
-                f"{code}: the gate slider is shorter than its neighbours"
-            )
-            assert made.music_gate_value.mapTo(card, made.music_gate_value.rect().topLeft()).x() == (
-                made.music_speed_value.mapTo(card, made.music_speed_value.rect().topLeft()).x()
-            ), f"{code}: the gate readout left the column of readouts"
-            column = made.music_gate_label_column
-            assert button.geometry().right() < column.width(), f"{code}: Calibrate spills out of the label column"
-            assert row.height() <= made.music_speed_slider.height() + 2, f"{code}: the gate row grew taller"
+            slider = made.music_gate_slider
+            assert slider.width() > 80, f"{code}: the gate slider cannot be used"
+            assert slider.geometry().right() < made.music_gate_value.geometry().left()
+            assert made.music_gate_value.geometry().right() < button.geometry().left()
+            assert button.mapTo(card, button.rect().topRight()).x() < card.width()
+            assert row.height() <= slider.height() + 2, f"{code}: the gate row grew taller"
         assert len(widths) == 1, f"the button changed width between languages: {widths}"
     finally:
         localization_manager.set_language(language)
@@ -1134,3 +1159,100 @@ def test_the_handle_stays_on_top_of_the_live_level(dark):
             b = without.pixelColor(centre + dx, round(cy) + dy)
             worst = max(abs(a.red() - b.red()), abs(a.green() - b.green()), abs(a.blue() - b.blue()))
             assert worst <= 255 - 245, f"the line shows through the handle at {dx},{dy}: {a.name()} vs {b.name()}"
+
+
+def test_wave_interpolates_real_band_targets_then_sleeps_in_silence(window, monkeypatch):
+    from PySide6.QtGui import QColor
+
+    from app.widgets import music_wave
+
+    clock = [1.0]
+    monkeypatch.setattr(music_wave, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(music_wave, "motion_reduced", lambda: False)
+    _press_check(window)
+    ui = window._music_ui
+    wave = window.music_wave
+    reading = module.MeterReading(
+        session_token=ui._music.session_token(), captured_at=monotonic(),
+        bass=1.0, mid=0.5, treble=0.25, color_level=0.8, silent=False, beat_id=8,
+    )
+    monkeypatch.setattr(ui._music, "meter_reading", lambda: reading)
+    ui._refresh_meters()
+    assert wave._targets == (0.8, 0.4, 0.2)
+    assert wave._timer.isActive() and wave._beat == 1
+    clock[0] += 0.016
+    wave._advance()
+    first = wave.grab().toImage()
+    assert 0 < wave._levels[2] < wave._levels[1] < wave._levels[0] < 0.8
+    ui._refresh_meters()
+    assert 0 < wave._beat < 1, "the same beat was replayed"
+    clock[0] += 0.016
+    wave._advance()
+    second = wave.grab().toImage()
+    assert first != second
+    original = ui._band_colors_tuple()[0]
+    try:
+        ui._apply_band_color("bass", QColor("#17ef88"))
+        assert wave.grab().toImage() != second
+    finally:
+        ui._apply_band_color("bass", QColor(*original))
+    reading = dataclasses.replace(reading, silent=True)
+    ui._refresh_meters()
+    assert any(wave._levels), "silence cut the wave off instead of fading it"
+    for _ in range(25):
+        clock[0] += 0.1
+        wave._advance()
+        if not wave._timer.isActive():
+            break
+    assert not wave._timer.isActive() and not any(wave._levels)
+
+
+def test_wave_respects_reduced_motion_and_clears_on_lock(window, monkeypatch):
+    from app.widgets import music_wave
+
+    ui = window._music_ui
+    ui._music.start_output(lambda *rgb: True)
+    ui._update_meter_timer()
+    wave = window.music_wave
+    monkeypatch.setattr(music_wave, "motion_reduced", lambda: True)
+    wave.set_signal((0.2, 0.4, 0.6), beat=True)
+    assert wave._levels == (0.2, 0.4, 0.6)
+    assert not wave._timer.isActive() and not wave._beat
+    monkeypatch.setattr(music_wave, "motion_reduced", lambda: False)
+    wave.set_signal((0.5, 0.3, 0.1))
+    assert wave._timer.isActive()
+    ui.note_session(locked=True, asleep=False)
+    assert not wave._timer.isActive() and not any(wave._levels)
+    assert ui._music.owns_output()
+
+
+def test_music_profile_changes_only_reaction_and_manual_adjustment_clears_it(window):
+    _press_check(window)
+    ui = window._music_ui
+    token = ui._music.session_token()
+    colors = ui._band_colors_tuple()
+    gate = window.music_gate_slider.value()
+    profiles = window.music_profiles
+    QTest.keyClick(profiles, Qt.Key_End)
+    assert profiles.current_key() == "pulse"
+    for name, value in music_ui_module._PROFILES["pulse"].items():
+        assert getattr(window, f"music_{name}_slider").value() == value
+    assert window.fusion_beat_slider.value() == window.music_beat_slider.value()
+    window.music_speed_slider.setValue(59)
+    assert not profiles.current_key()
+    QTest.keyClick(profiles, Qt.Key_Home)
+    assert profiles.current_key() == "soft"
+    QTest.keyClick(profiles, Qt.Key_Right)
+    assert profiles.current_key() == "balance"
+    assert window.music_gate_slider.value() == gate
+    assert ui._band_colors_tuple() == colors
+    assert ui._music.session_token() == token
+
+
+def test_clicking_a_band_opens_its_color_picker(window, monkeypatch):
+    _press_check(window)
+    picks = []
+    monkeypatch.setattr(window._music_ui, "_pick_band_color", picks.append)
+    for band in ("bass", "mid", "treble"):
+        QTest.mouseClick(getattr(window, f"music_{band}_swatch").parentWidget(), Qt.LeftButton)
+    assert picks == ["bass", "mid", "treble"]

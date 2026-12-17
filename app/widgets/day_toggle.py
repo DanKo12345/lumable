@@ -29,11 +29,14 @@ class DayToggle(QAbstractButton):
     readers read out. It also means Space does not re-toggle on auto-repeat.
     """
 
-    def __init__(self, text: str, theme_provider: Callable[[], dict[str, str]], parent: QWidget | None = None) -> None:
+    def __init__(
+        self, text: str, theme_provider: Callable[[], dict[str, str]], parent: QWidget | None = None, *, flat: bool = False
+    ) -> None:
         super().__init__(parent)
         self.setText(str(text))
         self.setCheckable(True)
         self._theme_provider = theme_provider
+        self._flat = flat
         self._progress = 0.0  # 0 = unselected look, 1 = selected look
         self._hover = 0.0
         self.setCursor(Qt.PointingHandCursor)
@@ -136,7 +139,14 @@ class DayToggle(QAbstractButton):
         painter.drawPath(path)
 
         # ── selected overlay, cross-faded in by the selection progress ──
-        if progress > 0.001:
+        if self._flat and progress > 0.001:
+            accent = qcolor_from_token(tokens["accent_start"])
+            accent.setAlpha(alpha((34 + hover * 18) * progress))
+            painter.fillPath(path, accent)
+            accent.setAlpha(alpha(126 * progress))
+            painter.setPen(QPen(accent, 1))
+            painter.drawPath(path)
+        elif progress > 0.001:
             painter.save()
             painter.setOpacity(progress)
             fill = QLinearGradient(0, rect.top(), 0, rect.bottom())
@@ -161,6 +171,10 @@ class DayToggle(QAbstractButton):
         muted = qcolor_from_token(tokens["muted"])
         accent = subdued_led_accent()
         bright = QColor(28, 31, 38) if accent.lightness() > 170 else QColor(255, 255, 255)
+        if self._flat:
+            bright = qcolor_from_token(tokens["accent_start" if is_dark else "accent_end"])
+            if not is_dark:
+                bright = bright.darker(125)
         text_color = QColor(
             round(_lerp(muted.red(), bright.red(), progress)),
             round(_lerp(muted.green(), bright.green(), progress)),

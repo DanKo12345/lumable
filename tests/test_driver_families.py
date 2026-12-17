@@ -279,13 +279,18 @@ def test_the_catalog_says_which_families_are_experimental():
     catalog = {entry["id"]: entry for entry in supported_controllers()}
     assert catalog["govee_ble"]["experimental"] is True
     assert not any(catalog[driver_id]["experimental"] for driver_id in ("govee_h617a", "bledom", "triones"))
-    from app.overlay_controller import _supported_catalog_text
+    from PySide6.QtWidgets import QApplication, QLabel
 
-    text = _supported_catalog_text("Supported:", "experimental")
-    assert "Govee (Bluetooth)" in text
-    line = next(line for line in text.splitlines() if "Govee (Bluetooth)" in line)
-    assert line.endswith("experimental")
-    assert not next(line for line in text.splitlines() if "Govee H617A" in line).endswith("experimental")
+    from app.widgets.about_overlay import AboutOverlay
+
+    app = QApplication.instance() or QApplication([])
+    for family in ("govee_ble", "govee_h617a"):
+        row = AboutOverlay._controller_row(catalog[family], "experimental")
+        assert row.findChild(QLabel, "aboutFamily").text() == catalog[family]["name"]
+        badge = row.findChild(QLabel, "deviceExperimentalBadge")
+        assert (badge.text() if badge else "") == ("experimental" if family == "govee_ble" else "")
+        row.deleteLater()
+    app.processEvents()
 
 
 def test_connecting_an_experimental_strip_says_so_and_a_proven_one_does_not():

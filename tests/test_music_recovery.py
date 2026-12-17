@@ -131,16 +131,41 @@ def test_late_block_after_stop_is_not_analyzed_or_emitted(monkeypatch):
     assert closed == [True]
 
 
-def test_still_alive_capture_blocks_a_second_start(monkeypatch):
+def test_still_alive_capture_blocks_a_second_start():
     controller = MusicController()
+    controller._session_token = 7
     old_thread = SimpleNamespace(is_alive=lambda: True, join=lambda **kwargs: None)
     controller._thread = old_thread
     controller.stop()
     token = controller.session_token()
-    controller.start_listening()
+    assert controller.start_listening() == 0
+    assert controller.start_output(lambda *rgb: None) == 0
+    assert not controller.owners()
+    assert not controller.owns_output()
     assert controller._thread is old_thread
     assert controller.session_token() == token
     assert controller._stop.is_set()
+
+
+def test_stop_during_analysis_does_not_publish_a_late_block(monkeypatch):
+    controller = MusicController()
+    samples = []
+    meter = controller.meter_reading()
+    controller.modulation_sampled.connect(samples.append)
+    monkeypatch.setattr(controller, "_open_loopback_reader", lambda options: (
+        lambda size: [0] * size, lambda: None, 48000
+    ))
+    process = controller._process_block
+
+    def slow_analysis(*args):
+        result = process(*args)
+        controller._stop.set()
+        return result
+
+    monkeypatch.setattr(controller, "_process_block", slow_analysis)
+    controller._capture_once(1, recovering=False)
+    assert controller.meter_reading() is meter
+    assert samples == []
 
 
 def test_recovery_keeps_beat_identity_but_forgets_signal_profile():

@@ -29,7 +29,8 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QWidget
 
 from app import scene_store
@@ -63,7 +64,8 @@ from app.automation_rule_form import (
     rule_to_form,
 )
 from app.feature_gate import can_use
-from app.panels.list_rows import BTN_H, BTN_W, divider, list_row
+from app.panels.list_rows import divider, list_row
+from app.widgets.automation_studio import RuleCard, RuleSurface
 from app.widgets.profile_action_overlay import ProfileConfirmOverlay
 from app.widgets.rule_editor_overlay import RuleEditorOverlay
 
@@ -72,10 +74,6 @@ from app.widgets.rule_editor_overlay import RuleEditorOverlay
 # neither of which announces itself — but both are read off disk, so this only runs
 # while there is somebody looking at it.
 REFRESH_MS = 5000
-
-# The per-row edit button. Narrower than the on/off column: it carries one short
-# word, and the row still has to fit the smallest window the app supports.
-EDIT_W = 88
 
 # Trigger kinds and the short label each is offered under in the editor. The full
 # sentences (``automations.trigger_*``) describe a rule that exists; a combo item
@@ -364,6 +362,7 @@ class AutomationUiController:
     def wire(self) -> None:
         host = self._host
         automations = host._automations
+        host.automations_tabs.selected.connect(self.show_tab)
         host.automations_toggle_button.clicked.connect(self._toggle_enabled)
         host.automations_pause_button.clicked.connect(self._toggle_pause)
         host.automations_bridge_button.clicked.connect(self._start_handoff)
@@ -381,6 +380,19 @@ class AutomationUiController:
             nav_button.clicked.connect(self.sync_controls)
         self.sync_controls()
         self._timer.start()
+
+    def show_tab(self, key: str) -> None:
+        host = self._host
+        journal = key == "journal"
+        if host.automations_tabs.current_key() != key:
+            host.automations_tabs.set_current(key, animate=False)
+        host.automations_rules_card.setVisible(not journal)
+        host.automations_journal_card.setVisible(journal)
+        if journal:
+            self._rebuild_journal()
+        scroll = getattr(host, "body_scroll", None)
+        if scroll is not None:
+            scroll.verticalScrollBar().setValue(0)
 
     def stop(self) -> None:
         """Stop polling. Called when the window is going away."""
@@ -431,7 +443,6 @@ class AutomationUiController:
         button.setText(
             host._tr("automations.toggle_on" if enabled else "automations.toggle_off")
         )
-        button.set_role("accent_soft" if enabled else "ghost")
 
     # ── the pause ─────────────────────────────────────────────────────
     def _toggle_pause(self) -> None:
@@ -459,8 +470,8 @@ class AutomationUiController:
         # with a pause they cannot end without switching automations back on, only to
         # find the old pause waiting for them.
         visible = (automations.is_enabled() and automations.is_running()) or status != PAUSE_OFF
-        row.setVisible(visible)
-        host.automations_pause_divider.setVisible(visible)
+        host.automations_pause_button.setVisible(visible)
+        row.setVisible(status != PAUSE_OFF)
         if not visible:
             return
 
@@ -475,7 +486,7 @@ class AutomationUiController:
         button.setText(
             host._tr("automations.resume_button" if paused else "automations.pause_button")
         )
-        button.set_role("accent_soft" if paused else "ghost")
+        button.icon_name = "circle-play" if paused else "pause"
         button.setAccessibleName(f"{host._tr('automations.row_pause')}: {headline}")
 
     # ── the Windows tasks ─────────────────────────────────────────────
@@ -498,60 +509,78 @@ class AutomationUiController:
     # ── the rules ─────────────────────────────────────────────────────
     def _rebuild_rules(self) -> None:
         host = self._host
-        layout = getattr(host, "automations_rules_layout", None)
-        if layout is None:
-            return
-        while layout.count():
-            item = layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-                # Deferred: this can run from the very toggle that was clicked.
-                widget.deleteLater()
-        self._rows = []
-
         rules = host._automations.rules()
+        host.automations_empty_art.setVisible(not rules)
         host.automations_empty_hint.setVisible(not rules)
+        host.automations_count.setVisible(bool(rules) or not host._automations.is_enabled())
         host.automations_rules_list.setVisible(bool(rules))
-        for index, rule in enumerate(rules):
-            if index:
-                layout.addWidget(divider(host))
-            layout.addWidget(self._build_row(rule))
+        host.automations_count.setText(host._tr(
+            "automations.count" if host._automations.is_enabled() else "automations.disabled",
+            enabled=sum(rule.enabled for rule in rules), total=len(rules),
+        ))
+        scenes = {scene["scene_id"]: scene for scene in scene_store.list_scenes(host._settings)}
+        focused = next((card.rule_id for card in self._rows if card.toggle.hasFocus()), None)
+        self._rows = [self._build_row(rule, scenes.get(rule.action.scene_id)) for rule in rules]
+        host.automations_rules_list.set_cards(self._rows)
+        for card in self._rows:
+            if card.rule_id == focused:
+                card.toggle.setFocus()
+                break
 
-    def _build_row(self, rule: Rule) -> QWidget:
+    def _build_row(self, rule: Rule, scene: dict | None) -> RuleCard:
         host = self._host
-        scene_name = self._scene_name(rule)
+        tr = host._tr
+        scene_name = scene["name"] if scene else ""
         kind, tint = _TRIGGER_TILES.get(rule.trigger.kind, _FALLBACK_TILE)
-        headline = rule_headline(rule, host._tr, scene_name)
-        row, controls, title, status, _tile = list_row(host, kind, tint, headline)
-        status.setText(rule_detail(rule, host._tr, scene_name))
+        trigger = trigger_text(rule, tr)
+        if rule.trigger.kind == TRIGGER_TIME:
+            kind = "sunrise" if rule.trigger.time_at < "12:00" else "moon"
+            days = rule.trigger.days
+            label = tr("automations.weekdays") if days == (0, 1, 2, 3, 4) else days_text(days, tr)
+            trigger = f"{rule.trigger.time_at} · {label}" if label else rule.trigger.time_at
+        elif rule.trigger.kind == TRIGGER_APP_FOREGROUND:
+            app = rule.trigger.app.lower().removesuffix(".exe")
+            label, kind = {
+                "code": ("VS Code", "code-xml"),
+                "spotify": ("Spotify", "audio-lines"),
+                "vlc": ("VLC", "clapperboard"),
+            }.get(app, (rule.trigger.app, kind))
+            trigger = tr("automations.foreground", app=label)
+        elif rule.trigger.kind == TRIGGER_NO_INPUT:
+            kind = "clock-3"
+            trigger = trigger_hint(rule, tr)
+        action = action_text(rule, tr, scene_name)
+        if rule.action.type != ACTION_APPLY_SCENE:
+            tint, end_icon = ("#ffdb93", "lightbulb") if rule.action.power else ("#a9adc0", "power-off")
+        elif scene is None:
+            tint, end_icon = "#ff947d", "eye-off"
+            action = tr("automations.scene_missing")
+        else:
+            action = scene_name
+            state = scene["state"]
+            rgb = state["rgb"]
+            if state["power"] is False:
+                tint, end_icon = "#a9adc0", "power-off"
+            elif rgb and not (state["pc_mode"] or state["effect"]):
+                tint, end_icon = QColor(*rgb), ""
+            else:
+                tint, end_icon = scene["color"] or tint, "layers-3"
 
-        toggle = host._button(
-            host._tr("automations.toggle_on" if rule.enabled else "automations.toggle_off"),
-            "accent_soft" if rule.enabled else "ghost",
-        )
-        toggle.setCheckable(True)
+        headline = rule_headline(rule, tr, scene_name)
+        detail = rule_detail(rule, tr, scene_name)
+        edit = RuleSurface(headline, trigger, action, kind, tint, end_icon, rule.runs_in_background)
+        edit.running = rule.enabled
+        edit.setAccessibleName(f"{tr('automations.edit_rule')}: {headline}")
+        edit.setAccessibleDescription(detail)
+        edit.setToolTip(f"{headline}\n{detail}")
+        edit.clicked.connect(lambda: self._edit_rule(rule.id))
+        card = RuleCard(rule.id, edit)
+        toggle = card.toggle
         toggle.setChecked(rule.enabled)
-        toggle.setFixedSize(host._sz(BTN_W), host._sz(BTN_H))
-        # Same reason as the master switch: "On" alone names nothing.
-        title.setBuddy(toggle)
+        toggle.setText(tr("automations.toggle_on" if rule.enabled else "automations.toggle_off"))
         toggle.setAccessibleName(headline)
-        toggle.clicked.connect(
-            lambda _checked=False, rule_id=rule.id, button=toggle: self._toggle_rule(rule_id, button)
-        )
-
-        # A button rather than a clickable row: a row is not a control, and a screen
-        # reader has no way to be told otherwise without turning it into one.
-        edit = host._button(host._tr("automations.edit_rule"), "ghost")
-        edit.setFixedHeight(host._sz(BTN_H))
-        edit.setMinimumWidth(host._sz(EDIT_W))
-        edit.setAccessibleName(f"{host._tr('automations.edit_rule')}: {headline}")
-        edit.clicked.connect(lambda _checked=False, rule_id=rule.id: self._edit_rule(rule_id))
-
-        controls.addWidget(edit, 0, Qt.AlignVCenter)
-        controls.addWidget(toggle, 0, Qt.AlignVCenter)
-        self._rows.append(row)
-        return row
+        toggle.clicked.connect(lambda: self._toggle_rule(rule.id, toggle))
+        return card
 
     def _toggle_rule(self, rule_id: str, button: Any) -> None:
         if not self._host._automations.set_rule_enabled(rule_id, button.isChecked()):
@@ -608,6 +637,7 @@ class AutomationUiController:
 
     # ── the editor ────────────────────────────────────────────────────
     def _add_rule(self) -> None:
+        self.show_tab("rules")
         self._open_editor(None)
 
     def _edit_rule(self, rule_id: str) -> None:

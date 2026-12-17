@@ -249,14 +249,14 @@ def test_a_strip_joining_a_two_zone_strip_leaves_the_group_in_one_colour():
             controller._last_red, controller._last_green, controller._last_blue = 12, 34, 56
             controller._zone_output = (ADDRESS, ((255, 0, 0), (0, 0, 255)))
             joined = SimpleNamespace(
-                address="AA:BB:CC:DD:EE:02", client=SimpleNamespace(), device=SimpleNamespace(name="second"),
+                address="AA:BB:CC:DD:EE:02", client=SimpleNamespace(is_connected=True), device=SimpleNamespace(name="second"),
                 driver=GoveeH617ADriver(), write_characteristic=_characteristic(),
             )
             controller._establish_connection = AsyncMock(return_value=joined)
             controller._sync_mirror = AsyncMock()
             controller._write_many = AsyncMock()
 
-            await controller._add_mirror(joined.address)
+            await controller._add_mirror(joined.address, controller._client)
 
             assert controller._write_many.await_args.args[0] == controller._driver.color_payloads(12, 34, 56)
             assert controller._zone_output is None

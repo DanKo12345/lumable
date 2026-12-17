@@ -2,6 +2,33 @@
 
 All notable changes to LumaBLE will be documented here.
 
+## [0.5.0] - 2026-12-17
+
+A new look for LumaBLE. See your colour in a desk preview, and keep power and brightness within reach from every screen.
+
+### Added
+
+- **Strip controls in the sidebar.** Turn the strip on or off, adjust brightness and open device controls without leaving the current page.
+- **More visual light controls.** See music as a live waveform, adjust brightness directly on scene cards and recognise profiles by their colours and lighting modes.
+- **Updates in the app.** Download and verify future releases, then install and restart when you are ready. Works with both Setup and portable copies.
+
+### Changed
+
+- **Redesigned in light and dark.** Colour, effects, screen sync, timers and automations put everyday controls up front. Settings, dialogs and the first-run guide have a new look too.
+- **Less work in the background.** Screen Sync and Music Sync do less work for each update, and diagnostics refresh only when visible.
+- **More room for release notes.** Read what changed before downloading, with clear beta labels and a link to GitHub Releases.
+
+### Fixed
+
+- A dropped extra strip can retry without resetting healthy strips. When you change the main strip, LumaBLE reads its state on controllers that support it.
+- Music Sync no longer says it is listening while the previous audio device is still stopping.
+- Portable updates keep the previous version until the replacement confirms it has started. Release tags outside the built-in downloader's format open on GitHub instead.
+- Longer instructions and network warnings fit smaller windows.
+
+**Updating from 0.4.7 or earlier:** Install 0.5.0 manually once. For the portable edition, extract the full ZIP into a new folder. In-app installation is for subsequent signed releases.
+
+[Watch the 0.5.0 redesign](docs/releases/0.5.0-before-after.md).
+
 ## [0.4.7] - 2026-12-11
 
 Check a single strip and share its compatibility report without listing nearby devices.
